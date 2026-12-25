@@ -1,0 +1,6 @@
+{
+  "name": "SabayWatch",
+  "description": "Mobile-first Watch Together streaming room with real-time playback sync, subtitles, and automatic mirror failover.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

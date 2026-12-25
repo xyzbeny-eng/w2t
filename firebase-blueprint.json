@@ -1,0 +1,135 @@
+{
+  "entities": {
+    "CustomLink": {
+      "title": "CustomLink",
+      "description": "A user-saved direct video stream or public Facebook link published into a SabayWatch catalog category and shared across dev and production instances.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique document identifier prefixed with custom-.",
+          "minLength": 11,
+          "maxLength": 72,
+          "pattern": "^custom-[a-zA-Z0-9_-]{4,64}$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title shown on the catalog card and hero carousel.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "customUrl": {
+          "type": "string",
+          "description": "Original public http(s) stream or Facebook video URL.",
+          "format": "uri",
+          "minLength": 8,
+          "maxLength": 2048,
+          "pattern": "^https?://.+"
+        },
+        "bannerUrl": {
+          "type": "string",
+          "description": "Optional public http(s) banner or poster image URL extracted from the link or supplied manually.",
+          "maxLength": 2048,
+          "pattern": "^(|https?://.+)$"
+        },
+        "subtitleUrl": {
+          "type": "string",
+          "description": "Optional public http(s) SRT/VTT subtitle URL.",
+          "maxLength": 2048,
+          "pattern": "^(|https?://.+)$"
+        },
+        "catalogCategory": {
+          "type": "string",
+          "description": "Target catalog tab where the saved link and banner appear.",
+          "enum": [
+            "trending",
+            "aireels",
+            "movie",
+            "tv",
+            "kdrama",
+            "anime",
+            "action",
+            "horror",
+            "comedy",
+            "romance",
+            "top"
+          ]
+        },
+        "year": {
+          "type": "string",
+          "description": "Four-digit release or save year.",
+          "minLength": 4,
+          "maxLength": 4,
+          "pattern": "^[0-9]{4}$"
+        },
+        "runtime": {
+          "type": "string",
+          "description": "Short source label displayed on the card and hero metadata.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Controls visibility in the shared public catalog feed."
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the creator who saved this link.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "addedByName": {
+          "type": "string",
+          "description": "Display name shown on the carousel and card identifying who added the link.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned last modification timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "customUrl",
+        "bannerUrl",
+        "subtitleUrl",
+        "catalogCategory",
+        "year",
+        "runtime",
+        "isPublic",
+        "createdByUid",
+        "createdAt"
+      ]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Read-only marker document indicating elevated catalog moderation privileges.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the referenced user holds admin rights."
+        }
+      },
+      "required": ["enabled"]
+    }
+  },
+  "firestore": {
+    "/customLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/CustomLink" },
+      "description": "Shared public custom catalog links synced across ais-dev and ais-pre."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Server-managed admin privilege markers."
+    }
+  }
+}

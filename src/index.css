@@ -1,0 +1,144 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-canvas: #07070d;
+  --color-surface: #11111b;
+  --color-elevated: #191928;
+  --color-hairline: #2a2444;
+  --color-accent: #a855f7;
+  --color-accent-hover: #c084fc;
+  --color-neon-cyan: #22d3ee;
+  --color-flame: #ff5b4d;
+}
+
+:root {
+  color-scheme: dark;
+  --sub-scale: 1rem;
+}
+
+html,
+body {
+  background-color: #07070d;
+  color: #f5f5f7;
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: #07070d;
+  background-image:
+    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(168, 85, 247, 0.22), transparent 65%),
+    radial-gradient(ellipse 55% 40% at 92% 14%, rgba(34, 211, 238, 0.12), transparent 60%),
+    radial-gradient(ellipse 50% 45% at 8% 85%, rgba(236, 72, 153, 0.1), transparent 65%);
+  transform: translateZ(0);
+}
+
+.poster-grid-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 270px;
+  contain: layout style paint;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Native video subtitle styling (WebKit/Chromium fallback) */
+video::cue {
+  background: rgba(10, 10, 18, 0.86);
+  color: #f5f5f7;
+  font-family: var(--font-sans);
+  font-size: var(--sub-scale);
+  line-height: 1.4;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+/* Thin subtle neon scrollbars for desktop side panels */
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(168, 85, 247, 0.35);
+  border-radius: 9999px;
+}
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(34, 211, 238, 0.55);
+}
+
+/* Hide scrollbars on horizontal carousels */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Custom seek slider */
+input[type="range"].cinema-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"].cinema-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f5f5f7;
+  border: 2px solid #22d3ee;
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.75);
+  margin-top: -5px;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+input[type="range"].cinema-range:active::-webkit-slider-thumb {
+  transform: scale(1.25);
+}
+input[type="range"].cinema-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+}
+input[type="range"].cinema-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f5f5f7;
+  border: 2px solid #22d3ee;
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.75);
+}
+input[type="range"].cinema-range::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+}
