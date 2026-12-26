@@ -227,14 +227,9 @@ export class RoomManager {
     let safePos = Math.max(0, Number.isFinite(update.positionSec) ? update.positionSec : 0);
     const expected = computeExpectedTime(room.playback, nowMs);
 
-    // Prevent newly joined / buffering non-host clients from rewinding everyone back to 0:00
-    if (actorId && room.hostId && actorId !== room.hostId && room.playback.version > 1) {
-      if (Boolean(update.isPlaying) && room.playback.isPlaying && safePos < 5 && expected > 5) {
-        return null;
-      }
-      if (safePos < 3 && expected > 5) {
-        safePos = expected;
-      }
+    // Host-only room control: reject playback mutations from non-hosts
+    if (actorId && room.hostId && actorId !== room.hostId) {
+      return null;
     }
 
     const safeRate =
@@ -292,15 +287,12 @@ export class RoomManager {
   ): RoomPlaybackState | null {
     const room = this.rooms.get(roomCode);
     if (!room) return null;
-    // If a non-host tries to jump to 0 while room is far ahead, let host remain authoritative unless intentional seek > 3s
-    const expected = computeExpectedTime(room.playback, nowMs);
-    const safeSeek =
-      actorId && room.hostId && actorId !== room.hostId && positionSec < 2 && expected > 15
-        ? expected
-        : positionSec;
+    if (actorId && room.hostId && actorId !== room.hostId) {
+      return null;
+    }
     return this.updatePlayback(
       roomCode,
-      { isPlaying: room.playback.isPlaying, positionSec: safeSeek, playbackRate: room.playback.playbackRate },
+      { isPlaying: room.playback.isPlaying, positionSec, playbackRate: room.playback.playbackRate },
       nowMs,
       actorId,
     );
@@ -310,9 +302,13 @@ export class RoomManager {
     roomCode: string,
     media: RoomMediaState,
     nowMs = Date.now(),
+    actorId?: string,
   ): { media: RoomMediaState; playback: RoomPlaybackState } | null {
     const room = this.rooms.get(roomCode);
     if (!room) return null;
+    if (actorId && room.hostId && actorId !== room.hostId) {
+      return null;
+    }
 
     room.media = {
       ...media,

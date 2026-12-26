@@ -148,6 +148,7 @@ export function SyncedPlayer({
   const [showControls, setShowControls] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
+  const [inPip, setInPip] = useState(false);
   const [orientationMode, setOrientationMode] = useState<'portrait' | 'landscape'>(() =>
     typeof window !== 'undefined' && window.innerWidth > window.innerHeight ? 'landscape' : 'portrait',
   );
@@ -839,6 +840,60 @@ export function SyncedPlayer({
     };
   }, [miniChatOpen, isPseudoFullscreen, unlockOrientation]);
 
+  // Listen for native Android Picture-in-Picture (PiP) mode changes
+  useEffect(() => {
+    type PipWindow = Window & {
+      __sabayWatchOnPipChange?: (active: boolean) => void;
+    };
+    const win = window as PipWindow;
+    win.__sabayWatchOnPipChange = (active: boolean) => {
+      setInPip(Boolean(active));
+      if (active) {
+        setShowControls(false);
+        setShowQualityMenu(false);
+        setShowSubMenu(false);
+        setMiniChatOpen(false);
+        setMiniPeek(null);
+      } else {
+        setShowControls(true);
+      }
+    };
+    return () => {
+      delete win.__sabayWatchOnPipChange;
+    };
+  }, []);
+
+  // Keep native Android PiP eligibility and aspect ratio synchronized with active player state
+  useEffect(() => {
+    const nativeBridge = (
+      window as Window & {
+        SabayWatchNative?: {
+          setPipState?: (eligible: boolean, width: number, height: number) => void;
+        };
+      }
+    ).SabayWatchNative;
+    if (typeof nativeBridge?.setPipState !== 'function') return;
+
+    const video = videoRef.current;
+    const width = video?.videoWidth || 16;
+    const height = video?.videoHeight || 9;
+    const eligible = Boolean(activeUrl && (inFullscreen || isPlayingLocal));
+    nativeBridge.setPipState(eligible, width, height);
+  }, [activeUrl, inFullscreen, isPlayingLocal, duration]);
+
+  useEffect(() => {
+    return () => {
+      const nativeBridge = (
+        window as Window & {
+          SabayWatchNative?: {
+            setPipState?: (eligible: boolean, width: number, height: number) => void;
+          };
+        }
+      ).SabayWatchNative;
+      nativeBridge?.setPipState?.(false, 16, 9);
+    };
+  }, []);
+
   // Track unread chat messages & brief peek when mini-chat is closed in fullscreen
   useEffect(() => {
     const prevCount = lastSeenMsgCountRef.current;
@@ -959,30 +1014,36 @@ export function SyncedPlayer({
     if (!video || !activeUrl) return;
     const expected = playback ? computeExpectedTime(playback, getServerNowMs(), displayDuration) : displayTime;
 
+    // Non-hosts can only locally resume/unlock audio when the host is already playing
+    if (!isHost) {
+      if (playback?.isPlaying) {
+        if (video.paused) {
+          setAutoplayBlocked(false);
+          pokeControls(1000);
+          if (!activeSource?.isLive) {
+            if (usingCompat) {
+              if (Math.abs(expected - displayTime) > 5) {
+                updateCompatBase(expected);
+              }
+            } else if (video.readyState >= 1 && Math.abs(expected - video.currentTime) > 1.2) {
+              try {
+                video.currentTime = expected;
+              } catch {
+                // ignore
+              }
+            }
+          }
+          tryPlayVideo(video, true);
+        }
+      } else {
+        pokeControls();
+      }
+      return;
+    }
+
     if (video.paused) {
       setAutoplayBlocked(false);
       pokeControls(1000);
-      // If a non-host taps play while the host is already playing or ahead, snap to host timestamp instead of emitting 0:00
-      if (!isHost && playback && (playback.isPlaying || (displayTime < 2 && expected > 5))) {
-        if (!activeSource?.isLive) {
-          if (usingCompat) {
-            if (Math.abs(expected - displayTime) > 5) {
-              updateCompatBase(expected);
-            }
-          } else if (video.readyState >= 1 && Math.abs(expected - video.currentTime) > 1.2) {
-            try {
-              video.currentTime = expected;
-            } catch {
-              // ignore
-            }
-          }
-        }
-        tryPlayVideo(video, true);
-        if (!playback.isPlaying) {
-          onUserPlayPause(true, expected);
-        }
-        return;
-      }
       tryPlayVideo(video);
       onUserPlayPause(true, displayTime);
     } else {
@@ -994,6 +1055,7 @@ export function SyncedPlayer({
   };
 
   const handleSkip = (deltaSec: number) => {
+    if (!isHost) return;
     const video = videoRef.current;
     if (!video || !activeUrl) return;
     pokeControls();
@@ -1013,6 +1075,7 @@ export function SyncedPlayer({
   };
 
   const handleScrubChange = (val: number) => {
+    if (!isHost) return;
     isSeekingLocalRef.current = true;
     if (usingCompat) {
       setCurrentTime(Math.max(0, val - compatBaseSec));
@@ -1023,6 +1086,7 @@ export function SyncedPlayer({
   };
 
   const handleScrubCommit = (val: number) => {
+    if (!isHost) return;
     if (!isSeekingLocalRef.current) return;
     isSeekingLocalRef.current = false;
     const video = videoRef.current;
@@ -1130,11 +1194,13 @@ export function SyncedPlayer({
       data-testid="synced-player"
       data-fullscreen={inFullscreen ? 'true' : 'false'}
       className={`relative w-full overflow-hidden bg-black select-none ${
-        inFullscreen
-          ? isPseudoFullscreen
-            ? 'fixed inset-0 z-50 h-[100dvh] w-screen rounded-none'
-            : 'h-screen w-screen'
-          : 'aspect-video rounded-none sm:rounded-2xl'
+        inPip
+          ? 'fixed inset-0 z-[9999] h-dvh w-screen rounded-none'
+          : inFullscreen
+            ? isPseudoFullscreen
+              ? 'fixed inset-0 z-50 h-[100dvh] w-screen rounded-none'
+              : 'h-screen w-screen'
+            : 'aspect-video rounded-none sm:rounded-2xl'
       }`}
       onClick={() => {
         if (showControls) {
@@ -1410,7 +1476,7 @@ export function SyncedPlayer({
       )}
 
       {/* Custom Touch Controls Overlay */}
-      {!playerError && activeUrl && (
+      {!inPip && !playerError && activeUrl && (
         <div
           className={`absolute inset-0 z-20 flex flex-col justify-between transition-opacity duration-200 ${
             showControls || !isPlayingLocal ? 'opacity-100' : 'pointer-events-none opacity-0'
@@ -1489,7 +1555,7 @@ export function SyncedPlayer({
 
           {/* Center transport buttons */}
           <div className="flex items-center justify-center gap-7 sm:gap-10">
-            {!activeSource?.isLive && (
+            {!activeSource?.isLive && isHost && (
               <button
                 type="button"
                 onClick={() => handleSkip(-10)}
@@ -1502,8 +1568,18 @@ export function SyncedPlayer({
             <button
               type="button"
               onClick={handleTogglePlay}
-              aria-label={isPlayingLocal ? 'Pause video' : 'Play video'}
-              className="flex h-14 w-14 items-center justify-center rounded-full bg-[#8B5CF6] text-white shadow-lg shadow-[#8B5CF6]/40 transition-transform active:scale-95 hover:bg-[#9F6BFF]"
+              disabled={!isHost && !playback?.isPlaying}
+              title={!isHost ? (playback?.isPlaying ? 'Catch up to host' : 'Waiting for host to play') : undefined}
+              aria-label={
+                !isHost
+                  ? playback?.isPlaying
+                    ? 'Sync play with host'
+                    : 'Waiting for host'
+                  : isPlayingLocal
+                    ? 'Pause video'
+                    : 'Play video'
+              }
+              className="flex h-14 w-14 items-center justify-center rounded-full bg-[#8B5CF6] text-white shadow-lg shadow-[#8B5CF6]/40 transition-transform active:scale-95 hover:bg-[#9F6BFF] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isPlayingLocal ? (
                 <Pause className="h-6 w-6 fill-current" />
@@ -1511,7 +1587,7 @@ export function SyncedPlayer({
                 <Play className="ml-0.5 h-6 w-6 fill-current" />
               )}
             </button>
-            {!activeSource?.isLive && (
+            {!activeSource?.isLive && isHost && (
               <button
                 type="button"
                 onClick={() => handleSkip(10)}
@@ -1550,6 +1626,7 @@ export function SyncedPlayer({
                   <input
                     type="range"
                     aria-label="Seek timeline"
+                    disabled={!isHost}
                     min={0}
                     max={displayDuration || 100}
                     step={0.1}
@@ -1558,7 +1635,7 @@ export function SyncedPlayer({
                     onMouseUp={(e) => handleScrubCommit(Number(e.currentTarget.value))}
                     onTouchEnd={(e) => handleScrubCommit(Number(e.currentTarget.value))}
                     onPointerUp={(e) => handleScrubCommit(Number(e.currentTarget.value))}
-                    className="cinema-range relative z-10 h-6 w-full"
+                    className={`cinema-range relative z-10 h-6 w-full ${!isHost ? 'cursor-not-allowed opacity-75' : ''}`}
                   />
                 </div>
                 <span className="font-mono text-[11px] text-[#A1A1AA] tabular-nums">
@@ -1593,9 +1670,11 @@ export function SyncedPlayer({
                   ))}
                 </div>
                 <span className="hidden text-[11px] text-[#A1A1AA] whitespace-nowrap sm:inline">
-                  {activeSource
-                    ? `${activeSource.quality}${usingCompat ? ' · Compat' : useProxy ? ' · Proxy' : ''}`
-                    : 'No source'}
+                  {!isHost
+                    ? 'Host controls playback'
+                    : activeSource
+                      ? `${activeSource.quality}${usingCompat ? ' · Compat' : useProxy ? ' · Proxy' : ''}`
+                      : 'No source'}
                 </span>
               </div>
 
@@ -1800,7 +1879,7 @@ export function SyncedPlayer({
       )}
 
       {/* Incoming chat preview toast while mini-chat is closed in fullscreen */}
-      {inFullscreen && !miniChatOpen && miniPeek && (
+      {!inPip && inFullscreen && !miniChatOpen && miniPeek && (
         <button
           type="button"
           onClick={(e) => {
@@ -1822,7 +1901,7 @@ export function SyncedPlayer({
       )}
 
       {/* Fullscreen Floating Mini-Chat Box */}
-      {inFullscreen && miniChatOpen && onSendChat && (
+      {!inPip && inFullscreen && miniChatOpen && onSendChat && (
         <aside
           data-testid="fullscreen-minichat"
           aria-label="Fullscreen mini chat"

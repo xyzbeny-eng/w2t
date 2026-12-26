@@ -1796,6 +1796,18 @@ wss.on('connection', (ws) => {
       }
       case 'playback:update': {
         const prevRoomSnap = roomManager.getRoomSnapshot(meta.roomCode, nowMs);
+        if (prevRoomSnap && prevRoomSnap.hostId && prevRoomSnap.hostId !== meta.memberId) {
+          sendJson(ws, { type: 'error', message: 'Only the host can control playback.' });
+          sendJson(ws, {
+            type: 'playback:state',
+            playback: prevRoomSnap.playback,
+            serverTimeMs: nowMs,
+            actorId: prevRoomSnap.hostId,
+            actorName: 'Host',
+            reason: 'sync',
+          });
+          return;
+        }
         const prevPlaying = prevRoomSnap?.playback.isPlaying ?? null;
         const playback = roomManager.updatePlayback(
           meta.roomCode,
@@ -1855,6 +1867,19 @@ wss.on('connection', (ws) => {
         return;
       }
       case 'playback:seek': {
+        const prevRoomSnap = roomManager.getRoomSnapshot(meta.roomCode, nowMs);
+        if (prevRoomSnap && prevRoomSnap.hostId && prevRoomSnap.hostId !== meta.memberId) {
+          sendJson(ws, { type: 'error', message: 'Only the host can seek or forward the video.' });
+          sendJson(ws, {
+            type: 'playback:state',
+            playback: prevRoomSnap.playback,
+            serverTimeMs: nowMs,
+            actorId: prevRoomSnap.hostId,
+            actorName: 'Host',
+            reason: 'sync',
+          });
+          return;
+        }
         const playback = roomManager.seekPlayback(meta.roomCode, event.positionSec, nowMs, meta.memberId);
         if (playback) {
           broadcast(meta.roomCode, {
@@ -1869,7 +1894,13 @@ wss.on('connection', (ws) => {
         return;
       }
       case 'media:change': {
-        const updated = roomManager.changeMedia(meta.roomCode, event.media, nowMs);
+        const prevRoomSnap = roomManager.getRoomSnapshot(meta.roomCode, nowMs);
+        if (prevRoomSnap && prevRoomSnap.hostId && prevRoomSnap.hostId !== meta.memberId) {
+          sendJson(ws, { type: 'error', message: 'Only the host can change the movie or episode.' });
+          sendJson(ws, { type: 'room:state', room: prevRoomSnap, serverTimeMs: nowMs });
+          return;
+        }
+        const updated = roomManager.changeMedia(meta.roomCode, event.media, nowMs, meta.memberId);
         if (updated) {
           broadcast(meta.roomCode, {
             type: 'media:updated',

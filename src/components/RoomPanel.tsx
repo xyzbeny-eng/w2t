@@ -459,11 +459,17 @@ export function RoomPanel({
                   <button
                     key={ep.id}
                     type="button"
-                    onClick={() => onSelectEpisode(seasonObj.seasonNumber, ep.episodeNumber)}
+                    disabled={!isHost}
+                    onClick={() => {
+                      if (!isHost) return;
+                      onSelectEpisode(seasonObj.seasonNumber, ep.episodeNumber);
+                    }}
                     className={`min-h-[44px] rounded-xl font-mono text-xs font-semibold tabular-nums transition-colors ${
                       isCurrent
                         ? 'bg-[#8B5CF6] text-white'
-                        : 'bg-[#212128] text-[#E4E4E7] hover:bg-[#2C2C36]'
+                        : isHost
+                          ? 'bg-[#212128] text-[#E4E4E7] hover:bg-[#2C2C36]'
+                          : 'cursor-not-allowed bg-[#1B1B22] text-[#71717A] opacity-65'
                     }`}
                   >
                     Ep {ep.episodeNumber}
@@ -471,6 +477,11 @@ export function RoomPanel({
                 );
               })}
             </div>
+            {!isHost && (
+              <p className="text-[11px] text-[#8E8E98]">
+                Only the host can switch episodes.
+              </p>
+            )}
           </div>
         )}
 
@@ -973,11 +984,17 @@ export function RoomPanel({
                     <button
                       key={ch.id}
                       type="button"
-                      onClick={() => onSelectChannel?.(ch)}
+                      disabled={!isHost}
+                      onClick={() => {
+                        if (!isHost) return;
+                        onSelectChannel?.(ch);
+                      }}
                       className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition-colors ${
                         isActive
                           ? 'bg-[#8B5CF6]/20 text-white ring-1 ring-[#8B5CF6]/55'
-                          : 'bg-[#1B1B22] text-[#E4E4E7] hover:bg-[#24242E]'
+                          : isHost
+                            ? 'bg-[#1B1B22] text-[#E4E4E7] hover:bg-[#24242E]'
+                            : 'cursor-not-allowed bg-[#1B1B22] text-[#71717A] opacity-65'
                       }`}
                     >
                       <div className="flex min-w-0 items-center gap-2.5">

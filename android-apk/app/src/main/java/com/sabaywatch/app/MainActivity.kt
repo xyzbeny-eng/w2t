@@ -1,14 +1,17 @@
 package com.sabaywatch.app
 
 import android.annotation.SuppressLint
+import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -55,6 +58,9 @@ class MainActivity : AppCompatActivity() {
     private var webAppReady = false
     private var pendingAuthNonce: String? = null
     private var pendingAuthPayload: JSONObject? = null
+    private var pipEligible = false
+    private var pipAspectW = 16
+    private var pipAspectH = 9
 
     private val appUrl: String = BuildConfig.APP_URL
     private val appHost: String? by lazy { Uri.parse(appUrl).host?.lowercase() }
@@ -331,10 +337,12 @@ class MainActivity : AppCompatActivity() {
                 fullscreenContainer.visibility = View.VISIBLE
                 webView.visibility = View.GONE
                 setImmersiveMode(true)
+                updatePipParams()
             }
 
             override fun onHideCustomView() {
                 exitCustomFullscreen()
+                updatePipParams()
             }
         }
     }
@@ -539,6 +547,85 @@ class MainActivity : AppCompatActivity() {
                 openExternal(authUri)
             }
         }
+
+        @JavascriptInterface
+        fun setPipState(eligible: Boolean, width: Int, height: Int) {
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                val currentHost = webView.url?.let { Uri.parse(it).host?.lowercase() }.orEmpty()
+                val primary = appHost
+                val trusted = (primary != null && (currentHost == primary || currentHost.endsWith(".$primary"))) ||
+                    currentHost.endsWith(".run.app")
+                if (!trusted) return@post
+
+                pipEligible = eligible
+                if (width > 0 && height > 0) {
+                    pipAspectW = width
+                    pipAspectH = height
+                }
+                updatePipParams()
+            }
+        }
+    }
+
+    private fun buildPipParams(): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val builder = PictureInPictureParams.Builder()
+        // Clamp aspect ratio within Android's required PiP bounds (0.418 to 2.39)
+        val rawRatio = if (pipAspectH > 0) pipAspectW.toFloat() / pipAspectH.toFloat() else (16f / 9f)
+        val ratio = when {
+            rawRatio < 0.45f -> Rational(9, 16)
+            rawRatio > 2.35f -> Rational(21, 9)
+            pipAspectW > 0 && pipAspectH > 0 -> Rational(pipAspectW.coerceAtMost(2000), pipAspectH.coerceAtMost(2000))
+            else -> Rational(16, 9)
+        }
+        builder.setAspectRatio(ratio)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(customView != null || pipEligible)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                buildPipParams()?.let { setPictureInPictureParams(it) }
+            } catch (_: Exception) {
+                // Device may disallow PiP in certain windowing modes
+            }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && (customView != null || pipEligible)) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                try {
+                    buildPipParams()?.let { enterPictureInPictureMode(it) }
+                } catch (_: Exception) {
+                    // Ignore if PiP is blocked by device settings
+                }
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (!isInPictureInPictureMode) {
+            setImmersiveMode(true)
+            webView.onResume()
+        }
+        val activeLiteral = if (isInPictureInPictureMode) "true" else "false"
+        mainHandler.post {
+            webView.evaluateJavascript(
+                "(function(){if(typeof window.__sabayWatchOnPipChange==='function'){window.__sabayWatchOnPipChange($activeLiteral);}})();",
+                null
+            )
+        }
     }
 
     private fun setupBackNavigation() {
@@ -569,7 +656,17 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         CookieManager.getInstance().flush()
-        webView.onPause()
+        // Keep WebView rendering and audio alive while visible inside Android PiP
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isInPictureInPictureMode) {
+            webView.onPause()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
+            webView.onPause()
+        }
     }
 
     override fun onResume() {

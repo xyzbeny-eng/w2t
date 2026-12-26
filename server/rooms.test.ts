@@ -225,3 +225,41 @@ test('Room host can toggle Public/Private and enforce maxMembers viewer capacity
   assert.equal(manager.getRoomSnapshot('PRIV01')?.members.length, 3);
 });
 
+test('only the current host can play/pause, seek, or change media in a room', () => {
+  const manager = new RoomManager();
+  manager.joinMember('HOST01', 'u_host', 'Marco', 1000);
+  manager.joinMember('HOST01', 'u_guest', 'Bianca', 1500);
+
+  const movieA = {
+    id: 'm1',
+    title: 'Movie A',
+    poster: 'https://example.com/a.jpg',
+    subjectType: 1 as const,
+    season: 1,
+    episode: 1,
+    sourceIndex: 0,
+    useProxy: false,
+    selectedSubtitleId: null,
+  };
+  const movieB = { ...movieA, id: 'm2', title: 'Movie B' };
+
+  // Host can load media, play, and seek
+  assert.ok(manager.changeMedia('HOST01', movieA, 2000, 'u_host'));
+  assert.ok(manager.updatePlayback('HOST01', { isPlaying: true, positionSec: 120 }, 2500, 'u_host'));
+  assert.ok(manager.seekPlayback('HOST01', 300, 3000, 'u_host'));
+
+  // Guest cannot pause, forward/seek, or hijack the movie
+  assert.equal(manager.updatePlayback('HOST01', { isPlaying: false, positionSec: 300 }, 3500, 'u_guest'), null);
+  assert.equal(manager.seekPlayback('HOST01', 900, 4000, 'u_guest'), null);
+  assert.equal(manager.changeMedia('HOST01', movieB, 4500, 'u_guest'), null);
+
+  const snap = manager.getRoomSnapshot('HOST01', 4500);
+  assert.equal(snap?.media?.id, 'm1');
+  assert.equal(snap?.playback.isPlaying, true);
+  assert.ok((snap?.playback.positionSec || 0) >= 301 && (snap?.playback.positionSec || 0) < 305);
+
+  // After host handoff, new host immediately gains control and old host loses it
+  manager.transferHost('HOST01', 'u_guest', 5000);
+  assert.equal(manager.changeMedia('HOST01', movieB, 5200, 'u_host'), null);
+  assert.ok(manager.changeMedia('HOST01', movieB, 5300, 'u_guest'));
+});

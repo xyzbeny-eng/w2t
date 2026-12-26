@@ -101,6 +101,8 @@ export function useWatchRoom({
     if (!roomCode) {
       setStatus('idle');
       setMembers([]);
+      setHostId('');
+      prevHostIdRef.current = '';
       setSettings({ isPublic: true, maxMembers: 0 });
       setMessages([]);
       setMedia(null);
@@ -108,6 +110,16 @@ export function useWatchRoom({
       pendingEventsRef.current = [];
       pendingMediaRef.current = null;
       return;
+    }
+
+    // Clear stale host/media/members from any previous room unless a media:change is queued for this new room
+    setHostId('');
+    prevHostIdRef.current = '';
+    setMembers([]);
+    setMessages([]);
+    if (!pendingMediaRef.current) {
+      setMedia(null);
+      setPlayback(null);
     }
 
     disposedRef.current = false;
@@ -466,6 +478,10 @@ export function useWatchRoom({
         // ignore
       }
     }
+    setHostId('');
+    prevHostIdRef.current = '';
+    setMedia(null);
+    setPlayback(null);
     try {
       ws?.close(1000, 'leave');
     } catch {
