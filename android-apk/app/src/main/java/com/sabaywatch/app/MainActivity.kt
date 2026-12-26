@@ -610,21 +610,137 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun buildPipIsolationJs(active: Boolean): String {
+        if (!active) {
+            return """
+                (function() {
+                  try {
+                    document.documentElement.classList.remove('sabaywatch-pip');
+                    var oldStyle = document.getElementById('sabaywatch-native-pip-style');
+                    if (oldStyle && oldStyle.parentNode) oldStyle.parentNode.removeChild(oldStyle);
+                    var hidden = document.querySelectorAll('[data-sw-pip-hide]');
+                    for (var i = 0; i < hidden.length; i++) hidden[i].removeAttribute('data-sw-pip-hide');
+                    var chains = document.querySelectorAll('[data-sw-pip-chain]');
+                    for (var j = 0; j < chains.length; j++) chains[j].removeAttribute('data-sw-pip-chain');
+                    var vids = document.querySelectorAll('[data-sw-pip-video]');
+                    for (var k = 0; k < vids.length; k++) vids[k].removeAttribute('data-sw-pip-video');
+                    if (typeof window.__sabayWatchOnPipChange === 'function') {
+                      window.__sabayWatchOnPipChange(false);
+                    }
+                  } catch (e) {}
+                })();
+            """.trimIndent()
+        }
+        return """
+            (function() {
+              try {
+                var oldStyle = document.getElementById('sabaywatch-native-pip-style');
+                if (oldStyle && oldStyle.parentNode) oldStyle.parentNode.removeChild(oldStyle);
+                var hidden = document.querySelectorAll('[data-sw-pip-hide]');
+                for (var i = 0; i < hidden.length; i++) hidden[i].removeAttribute('data-sw-pip-hide');
+                var chains = document.querySelectorAll('[data-sw-pip-chain]');
+                for (var j = 0; j < chains.length; j++) chains[j].removeAttribute('data-sw-pip-chain');
+                var vids = document.querySelectorAll('[data-sw-pip-video]');
+                for (var k = 0; k < vids.length; k++) vids[k].removeAttribute('data-sw-pip-video');
+
+                var allVideos = Array.prototype.slice.call(document.querySelectorAll('video'));
+                var video = null;
+                for (var a = 0; a < allVideos.length; a++) {
+                  var v = allVideos[a];
+                  if (!v.paused && !v.ended && (v.currentSrc || v.src)) { video = v; break; }
+                }
+                if (!video) {
+                  for (var b = 0; b < allVideos.length; b++) {
+                    var v2 = allVideos[b];
+                    if (v2.currentSrc || v2.src) { video = v2; break; }
+                  }
+                }
+                if (!video && allVideos.length > 0) video = allVideos[0];
+
+                if (video) {
+                  document.documentElement.classList.add('sabaywatch-pip');
+                  var style = document.createElement('style');
+                  style.id = 'sabaywatch-native-pip-style';
+                  style.textContent =
+                    'html.sabaywatch-pip, html.sabaywatch-pip body {' +
+                    '  background: #000 !important; margin: 0 !important; padding: 0 !important;' +
+                    '  overflow: hidden !important; width: 100vw !important; height: 100vh !important;' +
+                    '}' +
+                    'html.sabaywatch-pip [data-sw-pip-hide] {' +
+                    '  display: none !important; visibility: hidden !important;' +
+                    '}' +
+                    'html.sabaywatch-pip [data-sw-pip-chain] {' +
+                    '  position: static !important; transform: none !important; filter: none !important;' +
+                    '  backdrop-filter: none !important; opacity: 1 !important; visibility: visible !important;' +
+                    '  overflow: visible !important; clip: auto !important; clip-path: none !important;' +
+                    '  contain: none !important; margin: 0 !important; padding: 0 !important; border: 0 !important;' +
+                    '  max-width: none !important; max-height: none !important;' +
+                    '  width: 100% !important; height: 100% !important;' +
+                    '  left: auto !important; top: auto !important; right: auto !important; bottom: auto !important;' +
+                    '  background: #000 !important; pointer-events: none !important; z-index: auto !important;' +
+                    '}' +
+                    'html.sabaywatch-pip video[data-sw-pip-video] {' +
+                    '  position: fixed !important; inset: 0 !important;' +
+                    '  top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important;' +
+                    '  width: 100vw !important; height: 100vh !important;' +
+                    '  max-width: 100vw !important; max-height: 100vh !important;' +
+                    '  margin: 0 !important; padding: 0 !important; border-radius: 0 !important;' +
+                    '  object-fit: contain !important; background: #000 !important;' +
+                    '  opacity: 1 !important; visibility: visible !important; display: block !important;' +
+                    '  z-index: 2147483647 !important;' +
+                    '}';
+                  (document.head || document.documentElement).appendChild(style);
+
+                  video.setAttribute('data-sw-pip-video', '1');
+                  var cur = video;
+                  while (cur && cur !== document.body && cur !== document.documentElement) {
+                    var parent = cur.parentElement;
+                    if (!parent) break;
+                    var kids = parent.children;
+                    for (var c = 0; c < kids.length; c++) {
+                      var sib = kids[c];
+                      var tag = sib.tagName;
+                      if (sib !== cur && tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'LINK') {
+                        sib.setAttribute('data-sw-pip-hide', '1');
+                      }
+                    }
+                    if (parent !== document.body && parent !== document.documentElement) {
+                      parent.setAttribute('data-sw-pip-chain', '1');
+                    }
+                    cur = parent;
+                  }
+                }
+
+                if (typeof window.__sabayWatchOnPipChange === 'function') {
+                  window.__sabayWatchOnPipChange(true);
+                }
+              } catch (e) {}
+            })();
+        """.trimIndent()
+    }
+
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        if (!isInPictureInPictureMode) {
+        if (isInPictureInPictureMode) {
+            splashOverlay.visibility = View.GONE
+            errorOverlay.visibility = View.GONE
+            if (customView != null) {
+                fullscreenContainer.visibility = View.VISIBLE
+                webView.visibility = View.GONE
+            } else {
+                fullscreenContainer.visibility = View.GONE
+                webView.visibility = View.VISIBLE
+            }
+        } else {
             setImmersiveMode(true)
             webView.onResume()
         }
-        val activeLiteral = if (isInPictureInPictureMode) "true" else "false"
+        val script = buildPipIsolationJs(isInPictureInPictureMode)
         mainHandler.post {
-            webView.evaluateJavascript(
-                "(function(){if(typeof window.__sabayWatchOnPipChange==='function'){window.__sabayWatchOnPipChange($activeLiteral);}})();",
-                null
-            )
+            webView.evaluateJavascript(script, null)
         }
     }
 

@@ -182,6 +182,7 @@ export default function App() {
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetMode, setSheetMode] = useState<'room' | 'link'>('room');
+  const [inPip, setInPip] = useState(false);
 
   // Catalog state
   const [category, setCategory] = useState<FeedCategory>('trending');
@@ -699,6 +700,18 @@ export default function App() {
     }
     return () => {
       delete win.__sabayWatchCompleteAppAuth;
+    };
+  }, []);
+
+  // Track Android Picture-in-Picture mode so app chrome hides and the video fills the PiP window
+  useEffect(() => {
+    const onPipChange = (event: Event) => {
+      const detail = (event as CustomEvent<boolean>).detail;
+      setInPip(Boolean(detail));
+    };
+    window.addEventListener('sabaywatch-pip-change', onPipChange);
+    return () => {
+      window.removeEventListener('sabaywatch-pip-change', onPipChange);
     };
   }, []);
 
@@ -1581,13 +1594,21 @@ export default function App() {
     );
   }
 
+  const showPipLayout = inPip && Boolean(room.media);
+
   return (
-    <div className="min-h-screen bg-transparent text-[#F5F5F7] pb-28 lg:pb-12">
-      <div aria-hidden="true" className="app-backdrop" />
+    <div
+      className={
+        showPipLayout
+          ? 'h-dvh w-screen overflow-hidden bg-black text-[#F5F5F7]'
+          : 'min-h-screen bg-transparent text-[#F5F5F7] pb-28 lg:pb-12'
+      }
+    >
+      {!showPipLayout && <div aria-hidden="true" className="app-backdrop" />}
       {/* Top Bar (desktop always visible; mobile hidden on Home since HeroCarousel carries overlaid nav & search) */}
       <header
         className={`sticky top-0 z-30 border-b border-[#8B5CF6]/25 bg-[#090913]/95 shadow-[0_4px_20px_rgba(139,92,246,0.1)] backdrop-blur-sm pt-safe ${
-          view === 'home' ? 'hidden lg:block' : 'block'
+          showPipLayout ? 'hidden' : view === 'home' ? 'hidden lg:block' : 'block'
         }`}
       >
         <div className="mx-auto flex h-[52px] max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:h-[60px] lg:gap-8">
@@ -1763,7 +1784,14 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:pt-5">
+      <main
+        className={
+          showPipLayout
+            ? 'm-0 max-w-none p-0'
+            : 'mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:pt-5'
+        }
+      >
+        <div className={showPipLayout ? 'hidden' : undefined}>
         {view === 'home' && (
           <div className="space-y-6 sm:space-y-8">
             {joinRejectedNotice && (
@@ -2683,18 +2711,21 @@ export default function App() {
             onRejectWithdrawal={rewards.rejectWithdrawal}
           />
         )}
+        </div>
 
         {(view === 'room' || Boolean(roomCode && room.media)) && (
           <div
-            aria-hidden={view !== 'room'}
+            aria-hidden={!showPipLayout && view !== 'room'}
             className={
-              view === 'room'
-                ? 'space-y-4'
-                : 'pointer-events-none fixed -left-[9999px] top-0 h-[180px] w-[320px] overflow-hidden opacity-0'
+              showPipLayout
+                ? 'fixed inset-0 z-[9999] h-dvh w-screen overflow-hidden bg-black'
+                : view === 'room'
+                  ? 'space-y-4'
+                  : 'pointer-events-none fixed -left-[9999px] top-0 h-[180px] w-[320px] overflow-hidden opacity-0'
             }
           >
             {/* Room header bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className={showPipLayout ? 'hidden' : 'flex flex-wrap items-center justify-between gap-2.5'}>
               <div className="flex min-w-0 items-center gap-3">
                 <span className="flex items-center gap-1.5 text-xs font-medium text-[#E4E4E7]">
                   {room.status === 'connected' ? (
@@ -2800,7 +2831,11 @@ export default function App() {
             {/* Always-visible Members + Host + Live Join/Leave Banner */}
             <div
               data-testid="room-members-bar"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/25 bg-[#10101A]/90 px-3 py-2 shadow-[0_0_20px_rgba(139,92,246,0.08)]"
+              className={
+                showPipLayout
+                  ? 'hidden'
+                  : 'flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/25 bg-[#10101A]/90 px-3 py-2 shadow-[0_0_20px_rgba(139,92,246,0.08)]'
+              }
             >
               <div className="flex flex-wrap items-center gap-2">
                 {room.members.map((m) => {
@@ -2889,8 +2924,14 @@ export default function App() {
             </div>
 
             {/* 2-Column Theater Layout on Desktop, Stacked Player + Tabs on Mobile */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_360px] lg:items-start">
-              <div className="space-y-3 -mx-4 sm:mx-0">
+            <div
+              className={
+                showPipLayout
+                  ? 'h-full w-full'
+                  : 'grid grid-cols-1 gap-4 lg:grid-cols-[1fr_360px] lg:items-start'
+              }
+            >
+              <div className={showPipLayout ? 'h-full w-full' : 'space-y-3 -mx-4 sm:mx-0'}>
                 {room.media ? (
                   <>
                     <SyncedPlayer
@@ -2941,7 +2982,7 @@ export default function App() {
                       onSendReaction={room.sendReaction}
                     />
 
-                    <div className="px-4 sm:px-0 space-y-1.5">
+                    <div className={showPipLayout ? 'hidden' : 'px-4 sm:px-0 space-y-1.5'}>
                       <h1 className="font-display text-lg font-bold text-[#F5F5F7] sm:text-xl">
                         {room.media.title}
                       </h1>
@@ -3001,6 +3042,7 @@ export default function App() {
               </div>
 
               {/* Right / Bottom Room Panel */}
+              <div className={showPipLayout ? 'hidden' : undefined}>
               <RoomPanel
                 activeTab={roomTab}
                 onTabChange={setRoomTab}
@@ -3054,13 +3096,14 @@ export default function App() {
                 onSelectChannel={(ch) => void handleSelectMovie(ch, 1, 1)}
                 onCheckChannelsHealth={() => void handleCheckChannelsHealth()}
               />
+              </div>
             </div>
           </div>
         )}
       </main>
 
       {/* Compact persistent bar when host or viewer browses Home/Search/World while keeping the room playing */}
-      {roomCode && room.media && view !== 'room' && (
+      {!showPipLayout && roomCode && room.media && view !== 'room' && (
         <div
           data-testid="active-room-dock"
           className="fixed inset-x-3 bottom-[74px] z-40 mx-auto flex max-w-md items-center justify-between gap-2.5 rounded-2xl border border-[#8B5CF6]/45 bg-[#10101A]/95 p-2 shadow-[0_10px_30px_rgba(0,0,0,0.65)] backdrop-blur-xl lg:inset-x-auto lg:bottom-5 lg:right-5 lg:w-[360px]"
@@ -3116,7 +3159,11 @@ export default function App() {
       {/* Floating Mobile Bottom Navigation Dock */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-3 bottom-3 z-40 grid h-[62px] grid-cols-5 rounded-[22px] border border-[#8B5CF6]/35 bg-[#0A0A14]/92 shadow-[0_12px_32px_rgba(0,0,0,0.78)] backdrop-blur-xl pb-safe lg:hidden"
+        className={
+          showPipLayout
+            ? 'hidden'
+            : 'fixed inset-x-3 bottom-3 z-40 grid h-[62px] grid-cols-5 rounded-[22px] border border-[#8B5CF6]/35 bg-[#0A0A14]/92 shadow-[0_12px_32px_rgba(0,0,0,0.78)] backdrop-blur-xl pb-safe lg:hidden'
+        }
       >
         <button
           type="button"
@@ -3225,7 +3272,7 @@ export default function App() {
       {/* Bottom Sheet / Modal for Room Code & Custom Video Link */}
       <CustomLinkSheet
         key={`${sheetMode}-${sheetOpen}`}
-        open={sheetOpen}
+        open={showPipLayout ? false : sheetOpen}
         initialMode={sheetMode}
         currentName={memberName}
         firebaseUserEmail={firebaseUser?.email || null}

@@ -846,9 +846,12 @@ export function SyncedPlayer({
       __sabayWatchOnPipChange?: (active: boolean) => void;
     };
     const win = window as PipWindow;
-    win.__sabayWatchOnPipChange = (active: boolean) => {
-      setInPip(Boolean(active));
-      if (active) {
+    const applyPip = (active: boolean) => {
+      const next = Boolean(active);
+      setInPip(next);
+      document.documentElement.classList.toggle('sabaywatch-pip', next);
+      window.dispatchEvent(new CustomEvent('sabaywatch-pip-change', { detail: next }));
+      if (next) {
         setShowControls(false);
         setShowQualityMenu(false);
         setShowSubMenu(false);
@@ -858,8 +861,11 @@ export function SyncedPlayer({
         setShowControls(true);
       }
     };
+    win.__sabayWatchOnPipChange = applyPip;
     return () => {
       delete win.__sabayWatchOnPipChange;
+      document.documentElement.classList.remove('sabaywatch-pip');
+      window.dispatchEvent(new CustomEvent('sabaywatch-pip-change', { detail: false }));
     };
   }, []);
 
@@ -1193,14 +1199,15 @@ export function SyncedPlayer({
       ref={containerRef}
       data-testid="synced-player"
       data-fullscreen={inFullscreen ? 'true' : 'false'}
-      className={`relative w-full overflow-hidden bg-black select-none ${
+      data-pip={inPip ? 'true' : 'false'}
+      className={`overflow-hidden bg-black select-none ${
         inPip
-          ? 'fixed inset-0 z-[9999] h-dvh w-screen rounded-none'
+          ? 'fixed inset-0 z-[99999] h-dvh w-screen rounded-none'
           : inFullscreen
             ? isPseudoFullscreen
               ? 'fixed inset-0 z-50 h-[100dvh] w-screen rounded-none'
-              : 'h-screen w-screen'
-            : 'aspect-video rounded-none sm:rounded-2xl'
+              : 'relative h-screen w-screen'
+            : 'relative aspect-video w-full rounded-none sm:rounded-2xl'
       }`}
       onClick={() => {
         if (showControls) {
@@ -1348,27 +1355,29 @@ export function SyncedPlayer({
       )}
 
       {/* Floating reaction bursts */}
-      <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
-        {reactions.map((r) => (
-          <div
-            key={r.id}
-            style={{ left: `${r.xPercent}%` }}
-            className="absolute bottom-16 flex flex-col items-center animate-bounce text-3xl drop-shadow-md"
-          >
-            <span>{r.emoji}</span>
-          </div>
-        ))}
-      </div>
+      {!inPip && (
+        <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+          {reactions.map((r) => (
+            <div
+              key={r.id}
+              style={{ left: `${r.xPercent}%` }}
+              className="absolute bottom-16 flex flex-col items-center animate-bounce text-3xl drop-shadow-md"
+            >
+              <span>{r.emoji}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Transient sync / mirror notice */}
-      {(notice || mirrorNotice) && (
+      {!inPip && (notice || mirrorNotice) && (
         <div className="pointer-events-none absolute left-3 top-3 z-30 rounded-lg bg-black/75 px-3 py-1.5 text-xs font-medium text-[#F5F5F7] backdrop-blur-sm">
           {mirrorNotice || notice}
         </div>
       )}
 
       {/* Non-blocking unmute chip when browser required muted sync autoplay */}
-      {autoMutedNotice && muted && !playerError && activeUrl && (
+      {!inPip && autoMutedNotice && muted && !playerError && activeUrl && (
         <button
           type="button"
           onClick={(e) => {
@@ -1390,15 +1399,17 @@ export function SyncedPlayer({
       {/* Loading / Buffering Overlay */}
       {(isLoadingStream || (isBuffering && !playerError && activeUrl)) && (
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/35">
-          <Loader2 className="h-8 w-8 animate-spin text-[#F5F5F7]" />
-          <span className="text-xs font-medium text-[#E4E4E7]">
-            {isLoadingStream ? 'Finding fastest mirror…' : 'Buffering…'}
-          </span>
+          <Loader2 className={`animate-spin text-[#F5F5F7] ${inPip ? 'h-5 w-5' : 'h-8 w-8'}`} />
+          {!inPip && (
+            <span className="text-xs font-medium text-[#E4E4E7]">
+              {isLoadingStream ? 'Finding fastest mirror…' : 'Buffering…'}
+            </span>
+          )}
         </div>
       )}
 
       {/* Autoplay permission prompt (only when browser blocks unmuted autoplay) */}
-      {autoplayBlocked && !playerError && activeUrl && (
+      {!inPip && autoplayBlocked && !playerError && activeUrl && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/55 p-4">
           <button
             type="button"
