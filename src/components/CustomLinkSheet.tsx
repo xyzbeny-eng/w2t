@@ -1,7 +1,30 @@
-import { useState } from 'react';
-import { BookmarkPlus, Cloud, Image as ImageIcon, Link2, Loader2, LogOut, Users, X } from 'lucide-react';
+import { useEffect, useState, type ComponentType } from 'react';
+import {
+  BookmarkPlus,
+  Check,
+  Clapperboard,
+  Cloud,
+  Film,
+  Flame,
+  Ghost,
+  Heart,
+  Image as ImageIcon,
+  Link2,
+  Loader2,
+  Lock,
+  LogOut,
+  Play,
+  Smile,
+  Sparkles,
+  Trophy,
+  Tv,
+  Users,
+  Wand2,
+  X,
+  Zap,
+} from 'lucide-react';
 import { normalizeRoomCode } from '../shared/sync';
-import { isBilibiliVideoUrl, isFacebookVideoUrl } from '../shared/videoLinks';
+import { isBilibiliVideoUrl, isFacebookVideoUrl, isPornhubVideoUrl } from '../shared/videoLinks';
 import type { MediaItem } from '../shared/types';
 
 export interface SaveCustomCatalogPayload {
@@ -34,24 +57,34 @@ interface CustomLinkSheetProps {
   onSignInCloud: () => Promise<{ ok: boolean; pendingAppAuth?: boolean; error?: string }>;
   onSignOutCloud: () => Promise<void>;
   onSyncLocalToCloud: () => Promise<{ ok: boolean; syncedCount: number; error?: string }>;
+  savedLinks?: MediaItem[];
+  onSelectSavedLink?: (item: MediaItem) => void;
   onSaveToCatalog: (
     payload: SaveCustomCatalogPayload,
   ) => Promise<{ ok: boolean; error?: string; item?: MediaItem }>;
 }
 
-const CATALOG_OPTIONS: Array<{ id: string; label: string }> = [
-  { id: 'trending', label: 'Trending' },
-  { id: 'aireels', label: 'AI Reels' },
-  { id: 'movie', label: 'Movies' },
-  { id: 'tv', label: 'TV & Series' },
-  { id: 'kdrama', label: 'K-Drama' },
-  { id: 'anime', label: 'Anime' },
-  { id: 'action', label: 'Action' },
-  { id: 'horror', label: 'Horror' },
-  { id: 'comedy', label: 'Comedy' },
-  { id: 'romance', label: 'Romance' },
-  { id: 'top', label: 'Top 250' },
+const CATALOG_OPTIONS: Array<{
+  id: string;
+  label: string;
+  icon: ComponentType<{ className?: string }>;
+}> = [
+  { id: 'trending', label: 'Trending', icon: Flame },
+  { id: 'aireels', label: 'AI Reels', icon: Sparkles },
+  { id: 'porn', label: 'Porn', icon: Lock },
+  { id: 'pornai', label: 'PornAi', icon: Wand2 },
+  { id: 'movie', label: 'Movies', icon: Clapperboard },
+  { id: 'tv', label: 'TV & Series', icon: Tv },
+  { id: 'kdrama', label: 'K-Drama', icon: Heart },
+  { id: 'anime', label: 'Anime', icon: Zap },
+  { id: 'action', label: 'Action', icon: Film },
+  { id: 'horror', label: 'Horror', icon: Ghost },
+  { id: 'comedy', label: 'Comedy', icon: Smile },
+  { id: 'romance', label: 'Romance', icon: Heart },
+  { id: 'top', label: 'Top 250', icon: Trophy },
 ];
+
+const CATEGORY_LABEL_MAP = new Map(CATALOG_OPTIONS.map((c) => [c.id, c.label]));
 
 function isHttpUrl(raw: string): boolean {
   return /^https?:\/\//i.test(raw.trim());
@@ -71,6 +104,8 @@ export function CustomLinkSheet({
   onSignInCloud,
   onSignOutCloud,
   onSyncLocalToCloud,
+  savedLinks = [],
+  onSelectSavedLink,
   onSaveToCatalog,
 }: CustomLinkSheetProps) {
   const [mode, setMode] = useState<'room' | 'link'>(initialMode);
@@ -87,6 +122,7 @@ export function CustomLinkSheet({
   const [targetCategory, setTargetCategory] = useState('');
   const [saving, setSaving] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
+  const [authOverlayOpen, setAuthOverlayOpen] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
   const [error, setError] = useState('');
@@ -103,6 +139,13 @@ export function CustomLinkSheet({
   const isAndroidWebView =
     typeof window !== 'undefined' &&
     (Boolean(nativeBridge) || /;\s*wv\)/i.test(navigator.userAgent));
+
+  useEffect(() => {
+    if (isSignedInToCloud && authOverlayOpen) {
+      setAuthOverlayOpen(false);
+      setSyncNotice('Signed in with Google — Cloud sync is active.');
+    }
+  }, [isSignedInToCloud, authOverlayOpen]);
 
   if (!open) return null;
 
@@ -202,12 +245,15 @@ export function CustomLinkSheet({
     setError('');
     setSyncNotice('');
     setAuthBusy(true);
+    setAuthOverlayOpen(true);
     try {
       const res = await onSignInCloud();
       if (!res.ok) {
+        setAuthOverlayOpen(false);
         setError(res.error || 'Google sign-in failed.');
-      } else if (res.pendingAppAuth) {
-        setSyncNotice('Complete Google sign-in in your browser — you will return to SabayWatch automatically.');
+      } else if (!res.pendingAppAuth) {
+        setAuthOverlayOpen(false);
+        setSyncNotice('Signed in with Google — Cloud sync is active.');
       }
     } finally {
       setAuthBusy(false);
@@ -230,6 +276,10 @@ export function CustomLinkSheet({
     }
   };
 
+  const selectedCategoryLabel = targetCategory
+    ? CATEGORY_LABEL_MAP.get(targetCategory) || targetCategory
+    : '';
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-xs sm:items-center sm:p-4"
@@ -239,9 +289,56 @@ export function CustomLinkSheet({
       aria-label={mode === 'room' ? 'Join or start watch room' : 'Play or save custom video link'}
     >
       <div
-        className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-[#2A2A34] bg-[#16161A] p-5 pb-7 shadow-2xl sm:rounded-2xl sm:pb-5"
+        className="relative max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-[#2A2A34] bg-[#16161A] p-5 pb-7 shadow-2xl sm:rounded-2xl sm:pb-5"
         onClick={(e) => e.stopPropagation()}
       >
+        {/* In-app Google Sign-In overlay while account selection completes */}
+        {authOverlayOpen && !isSignedInToCloud && (
+          <div
+            className="absolute inset-0 z-20 flex flex-col items-center justify-center rounded-t-3xl bg-[#0B0B13]/95 p-6 text-center backdrop-blur-md sm:rounded-2xl"
+            role="status"
+            aria-live="polite"
+          >
+            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-[#161622] shadow-lg">
+              <svg className="h-7 w-7" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                />
+              </svg>
+            </div>
+            <h3 className="font-display text-base font-bold text-white">
+              Choose Google Account
+            </h3>
+            <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-[#A1A1AA]">
+              Pick the Google account you want to use for Cloud sync. You will return right back here automatically once finished.
+            </p>
+            <div className="mt-5 flex items-center gap-2 text-xs font-medium text-[#67E8F9]">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>Waiting for Google sign-in…</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuthOverlayOpen(false)}
+              className="mt-6 min-h-[42px] rounded-xl border border-[#2A2A36] bg-[#161620] px-5 text-xs font-semibold text-[#D4D4D8] hover:bg-[#20202C] hover:text-white"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[#3A3A46] sm:hidden" />
 
         <div className="mb-4 flex items-center justify-between">
@@ -378,7 +475,9 @@ export function CustomLinkSheet({
                     ? 'Facebook Video'
                     : isBilibiliVideoUrl(cleanUrl)
                       ? 'Bilibili Video'
-                      : 'Watch Party Stream'),
+                      : isPornhubVideoUrl(cleanUrl)
+                        ? 'Direct Video'
+                        : 'Watch Party Stream'),
                 subUrl.trim(),
                 cleanName,
                 displayedBanner || undefined,
@@ -389,7 +488,7 @@ export function CustomLinkSheet({
           >
             <div>
               <label className="mb-1 block text-xs font-medium text-[#A1A1AA]">
-                Direct .mp4 / .m3u8, Facebook, or Bilibili (bili.im) Link
+                Direct .mp4 / .m3u8, Facebook, or Bilibili Link
               </label>
               <div className="flex gap-2">
                 <input
@@ -400,7 +499,7 @@ export function CustomLinkSheet({
                     setVideoUrl(e.target.value);
                     setPreviewNotice('');
                   }}
-                  placeholder="https://bili.im/... or facebook.com/share/v/... or .mp4"
+                  placeholder="https://bili.im/... or facebook.com/... or .mp4"
                   className="min-h-[46px] min-w-0 flex-1 rounded-xl border border-[#2A2A34] bg-[#101014] px-3.5 text-sm text-[#F5F5F7] placeholder:text-[#71717A] focus:border-[#8B5CF6] focus:outline-none"
                 />
                 <button
@@ -484,10 +583,10 @@ export function CustomLinkSheet({
               />
             </div>
 
-            {/* Save to Catalog toggle + required category picker + shared cloud sync */}
-            <div className="rounded-xl border border-[#2A2A34] bg-[#101014] p-3 space-y-2.5">
+            {/* Save to Catalog picker + Cloud sync (flattened hairline layout, zero native dropdowns) */}
+            <div className="space-y-3 border-t border-[#24242D] pt-3.5">
               {unsyncedLocalCount > 0 && (isSignedInToCloud || !isAndroidWebView || hasNativeAppAuth) && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#22D3EE]/35 bg-[#06B6D4]/10 px-2.5 py-2">
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[#22D3EE]/30 bg-[#06B6D4]/10 px-3 py-2">
                   <span className="text-[11px] text-[#67E8F9]">
                     {unsyncedLocalCount} server-saved link{unsyncedLocalCount === 1 ? '' : 's'} not yet synced to Cloud.
                   </span>
@@ -497,7 +596,7 @@ export function CustomLinkSheet({
                     onClick={() =>
                       void (isSignedInToCloud ? handleSyncLocal() : handleCloudSignIn())
                     }
-                    className="flex shrink-0 items-center gap-1 rounded-md bg-[#06B6D4] px-2.5 py-1 text-[11px] font-semibold text-[#082026] hover:bg-[#22D3EE] disabled:opacity-60"
+                    className="flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-[#06B6D4] px-2.5 text-[11px] font-semibold text-[#082026] hover:bg-[#22D3EE] disabled:opacity-60"
                   >
                     {syncBusy || authBusy ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -513,52 +612,98 @@ export function CustomLinkSheet({
                 <p className="text-[11px] text-[#6EE7B7]">{syncNotice}</p>
               )}
 
-              <label className="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-[#F5F5F7]">
-                <input
-                  type="checkbox"
-                  checked={saveToCatalog}
-                  onChange={(e) => {
-                    setSaveToCatalog(e.target.checked);
-                    setError('');
-                  }}
-                  className="h-4 w-4 accent-[#8B5CF6]"
-                />
-                <BookmarkPlus className="h-3.5 w-3.5 text-[#A78BFA]" />
-                Save this link to shared catalog &amp; carousel
-              </label>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={saveToCatalog}
+                onClick={() => {
+                  setSaveToCatalog((prev) => !prev);
+                  setError('');
+                }}
+                className={`flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2 text-left transition-colors ${
+                  saveToCatalog
+                    ? 'border-[#8B5CF6]/60 bg-[#8B5CF6]/12 text-white'
+                    : 'border-[#262632] bg-[#111118] text-[#D4D4D8] hover:border-[#363646]'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 text-xs font-semibold">
+                  <BookmarkPlus className="h-4 w-4 shrink-0 text-[#A78BFA]" />
+                  Save this link to shared catalog
+                </span>
+                <span
+                  className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                    saveToCatalog ? 'bg-[#8B5CF6]' : 'bg-[#2A2A36]'
+                  }`}
+                >
+                  <span
+                    className={`h-4 w-4 rounded-full bg-white transition-transform ${
+                      saveToCatalog ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </span>
+              </button>
 
               {saveToCatalog && (
-                <div className="space-y-2.5">
-                  <div>
-                    <label
-                      htmlFor="custom-link-catalog-select"
-                      className="mb-1 block text-[11px] font-medium text-[#A1A1AA]"
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-[#A1A1AA]">
+                        Choose save category
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#A78BFA]">
+                        {selectedCategoryLabel || 'Required'}
+                      </span>
+                    </div>
+                    <div
+                      role="radiogroup"
+                      aria-label="Select target catalog"
+                      className="grid grid-cols-2 gap-2 sm:grid-cols-3"
                     >
-                      Select target catalog (required)
-                    </label>
-                    <select
-                      id="custom-link-catalog-select"
-                      value={targetCategory}
-                      onChange={(e) => {
-                        setTargetCategory(e.target.value);
-                        setError('');
-                      }}
-                      className="min-h-[42px] w-full rounded-lg border border-[#2A2A34] bg-[#16161D] px-3 text-sm text-[#F5F5F7] focus:border-[#8B5CF6] focus:outline-none"
-                    >
-                      <option value="">Choose a catalog first…</option>
-                      {CATALOG_OPTIONS.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      {CATALOG_OPTIONS.map((opt) => {
+                        const Icon = opt.icon;
+                        const selected = targetCategory === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            onClick={() => {
+                              setTargetCategory(opt.id);
+                              setError('');
+                            }}
+                            className={`group flex min-h-[44px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-all active:scale-[0.98] ${
+                              selected
+                                ? 'border-[#8B5CF6] bg-[#8B5CF6]/18 text-white shadow-[0_0_16px_rgba(139,92,246,0.22)]'
+                                : 'border-[#252532] bg-[#111118] text-[#D4D4D8] hover:border-[#3A3A4A] hover:bg-[#181822] hover:text-white'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <Icon
+                                className={`h-3.5 w-3.5 shrink-0 ${
+                                  selected
+                                    ? 'text-[#22D3EE]'
+                                    : 'text-[#8E8E98] group-hover:text-[#C4B5FD]'
+                                }`}
+                              />
+                              <span className="truncate whitespace-nowrap">{opt.label}</span>
+                            </span>
+                            {selected && (
+                              <Check className="h-3.5 w-3.5 shrink-0 text-[#A78BFA]" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   {isSignedInToCloud ? (
-                    <div className="flex items-center justify-between gap-2 rounded-lg border border-[#2A2A34] bg-[#16161D] px-2.5 py-2 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[#10B981]/30 bg-[#10B981]/10 px-3 py-2.5 text-[11px]">
                       <span className="flex min-w-0 items-center gap-1.5 text-[#A7F3D0]">
                         <Cloud className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">Synced to ais-dev &amp; ais-pre ({firebaseUserEmail || 'Google'})</span>
+                        <span className="truncate">
+                          Cloud sync active ({firebaseUserEmail || 'Google'})
+                        </span>
                       </span>
                       <button
                         type="button"
@@ -571,30 +716,26 @@ export function CustomLinkSheet({
                       </button>
                     </div>
                   ) : isAndroidWebView && !hasNativeAppAuth ? (
-                    <div className="rounded-lg border border-[#2A2A34] bg-[#16161D] px-2.5 py-2 text-[11px] text-[#A1A1AA]">
-                      No sign-in needed in the app — saves straight to this server&apos;s catalog. Update SabayWatch APK to enable browser Google sign-in with automatic return for permanent Cloud sync.
-                    </div>
+                    <p className="text-[11px] leading-relaxed text-[#8E8E98]">
+                      Saves straight to this server&apos;s catalog without sign-in. Update the app for one-tap Google Cloud sync overlay.
+                    </p>
                   ) : (
                     <div className="space-y-1.5">
                       <button
                         type="button"
                         disabled={authBusy}
                         onClick={() => void handleCloudSignIn()}
-                        className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 px-3 text-xs font-semibold text-[#E9D5FF] hover:bg-[#8B5CF6]/25 disabled:opacity-60"
+                        className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 px-3 text-xs font-semibold text-[#E9D5FF] hover:bg-[#8B5CF6]/25 disabled:opacity-60"
                       >
                         {authBusy ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
                           <Cloud className="h-3.5 w-3.5 text-[#C4B5FD]" />
                         )}
-                        {hasNativeAppAuth
-                          ? 'Sign in with Google (opens browser)'
-                          : 'Sign in with Google to sync to Cloud'}
+                        Sign in with Google to sync Cloud
                       </button>
                       <p className="text-[11px] text-[#71717A]">
-                        {hasNativeAppAuth
-                          ? 'Signs in via Chrome and returns right back to the app for permanent sync. Optional — saving works without sign-in too.'
-                          : 'Optional — saving without sign-in adds it to this server right away.'}
+                        Pick any Google account in the sign-in overlay — returns right here automatically.
                       </p>
                     </div>
                   )}
@@ -631,6 +772,40 @@ export function CustomLinkSheet({
               >
                 Start Synced Stream
               </button>
+            )}
+
+            {savedLinks.length > 0 && onSelectSavedLink && (
+              <div className="space-y-2 border-t border-[#24242D] pt-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#8E8E98]">
+                  Saved Direct Links ({savedLinks.length})
+                </p>
+                <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
+                  {savedLinks.slice(0, 12).map((item) => {
+                    const catLabel = item.catalogCategory
+                      ? CATEGORY_LABEL_MAP.get(item.catalogCategory) || item.catalogCategory
+                      : '';
+                    return (
+                      <button
+                        key={`sheet-saved-${item.id}`}
+                        type="button"
+                        onClick={() => onSelectSavedLink(item)}
+                        className="flex min-h-[48px] w-full items-center justify-between gap-2.5 rounded-xl border border-[#262634] bg-[#101014] px-3 py-2 text-left transition-colors hover:border-[#8B5CF6]/50 hover:bg-[#191922]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-semibold text-[#F5F5F7]">
+                            {item.title}
+                          </p>
+                          <p className="truncate text-[11px] text-[#8E8E98]">
+                            {catLabel ? `${catLabel} · ` : ''}
+                            {item.runtime || 'Direct Link'}
+                          </p>
+                        </div>
+                        <Play className="h-3.5 w-3.5 shrink-0 text-[#22D3EE]" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             )}
           </form>
         )}

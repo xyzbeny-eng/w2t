@@ -1,14 +1,15 @@
-# Security Specification: Shared Custom Catalog Links
+# Security Specification: Shared Custom Catalog Links & Admin App Control
 
 ## Data Invariants
 1. Every document in `/customLinks/{linkId}` must have `id == linkId` matching `^custom-[a-zA-Z0-9_-]{4,64}$`.
 2. Every `customUrl`, and any non-empty `bannerUrl` or `subtitleUrl`, must use `http://` or `https://` and stay within 2048 characters.
-3. `catalogCategory` must belong to the fixed 11-category allowlist (`trending`, `aireels`, `movie`, `tv`, `kdrama`, `anime`, `action`, `horror`, `comedy`, `romance`, `top`).
+3. `catalogCategory` must belong to the fixed 13-category allowlist (`trending`, `aireels`, `porn`, `pornai`, `movie`, `tv`, `kdrama`, `anime`, `action`, `horror`, `comedy`, `romance`, `top`).
 4. Only signed-in users with `email_verified == true` may create, update, or delete documents in `/customLinks/{linkId}`.
 5. `createdByUid` must equal `request.auth.uid` on create and remain immutable on update.
 6. `createdAt` must equal `request.time` on create and remain immutable on update; `updatedAt` (on update) must equal `request.time`.
 7. Public reads (`get` / `list`) are restricted to documents where `resource.data.isPublic == true`.
 8. `/admins/{adminUid}` is strictly read-only for the matching user (`request.auth.uid == adminUid`) and never writable from client SDKs.
+9. `/appControl/{controlId}` allows `get` only on `controlId == 'live'`, denies `list` and `delete`, and restricts `create`/`update` strictly to verified `isAdmin()` users with `updatedByUid == request.auth.uid`, `updatedAt == request.time`, valid `reload-` IDs, `message` length 1..280, and `delaySec` in `0..15`.
 
 ## Dirty Dozen Payloads (All Must Fail with PERMISSION_DENIED)
 1. **Unauthenticated Create**: Create `/customLinks/custom-abcd1234` with `request.auth == null`.
@@ -22,4 +23,4 @@
 9. **Oversized Title / URL**: Create with `title` length 200 (>140) or `customUrl` length 2500 (>2048).
 10. **Non-Owner Delete/Update**: Authenticated non-admin user tries to delete or update another user's link.
 11. **Immutable Field Mutation**: Owner tries to modify `createdByUid`, `id`, `isPublic`, or `createdAt` on update.
-12. **Admin Escalation**: Authenticated user tries to write `/admins/{uid}` (`{ enabled: true }`).
+12. **Admin Escalation & AppControl Abuse**: Authenticated non-admin user tries to write `/admins/{uid}` or `/appControl/live`, or admin tries to create `/appControl/other` or inject extra fields / out-of-range `delaySec`.

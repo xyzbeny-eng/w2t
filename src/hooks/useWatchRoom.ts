@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  AppReloadAnnouncement,
   ChatMessage,
   ClientWsEvent,
   RoomMediaState,
@@ -27,6 +28,7 @@ interface UseWatchRoomOptions {
   onRemoteMedia?: (media: RoomMediaState, playback: RoomPlaybackState, serverTimeMs: number) => void;
   onRemoteSubtitle?: (subtitleId: string | null) => void;
   onJoinRejected?: (message: string) => void;
+  onAppReload?: (announcement: AppReloadAnnouncement) => void;
 }
 
 export function useWatchRoom({
@@ -37,6 +39,7 @@ export function useWatchRoom({
   onRemoteMedia,
   onRemoteSubtitle,
   onJoinRejected,
+  onAppReload,
 }: UseWatchRoomOptions) {
   const [status, setStatus] = useState<ConnectionStatus>('idle');
   const [members, setMembers] = useState<RoomMember[]>([]);
@@ -57,17 +60,20 @@ export function useWatchRoom({
   const pendingMediaRef = useRef<RoomMediaState | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const prevHostIdRef = useRef<string>('');
+  const lastJoinedNameRef = useRef<string>('');
 
   const onRemotePlaybackRef = useRef(onRemotePlayback);
   const onRemoteMediaRef = useRef(onRemoteMedia);
   const onRemoteSubtitleRef = useRef(onRemoteSubtitle);
   const onJoinRejectedRef = useRef(onJoinRejected);
+  const onAppReloadRef = useRef(onAppReload);
   const memberNameRef = useRef(memberName);
 
   onRemotePlaybackRef.current = onRemotePlayback;
   onRemoteMediaRef.current = onRemoteMedia;
   onRemoteSubtitleRef.current = onRemoteSubtitle;
   onJoinRejectedRef.current = onJoinRejected;
+  onAppReloadRef.current = onAppReload;
   memberNameRef.current = memberName;
 
   const showNotice = useCallback((text: string) => {
@@ -98,11 +104,19 @@ export function useWatchRoom({
   }, []);
 
   useEffect(() => {
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    reconnectAttemptRef.current = 0;
+
     if (!roomCode) {
+      disposedRef.current = true;
       setStatus('idle');
       setMembers([]);
       setHostId('');
       prevHostIdRef.current = '';
+      lastJoinedNameRef.current = '';
       setSettings({ isPublic: true, maxMembers: 0 });
       setMessages([]);
       setMedia(null);
@@ -113,19 +127,46 @@ export function useWatchRoom({
     }
 
     // Clear stale host/media/members from any previous room unless a media:change is queued for this new room
+    const hasQueuedMedia = pendingEventsRef.current.some((e) => e.type === 'media:change');
     setHostId('');
     prevHostIdRef.current = '';
+    lastJoinedNameRef.current = '';
     setMembers([]);
     setMessages([]);
-    if (!pendingMediaRef.current) {
+    if (hasQueuedMedia && pendingMediaRef.current) {
+      setMedia(pendingMediaRef.current);
+      setPlayback(null);
+    } else {
+      pendingMediaRef.current = null;
+      pendingEventsRef.current = [];
       setMedia(null);
       setPlayback(null);
     }
 
+    let effectDisposed = false;
     disposedRef.current = false;
 
     const connect = () => {
-      if (disposedRef.current) return;
+      if (effectDisposed || disposedRef.current) return;
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+
+      const prevWs = wsRef.current;
+      if (prevWs) {
+        prevWs.onopen = null;
+        prevWs.onmessage = null;
+        prevWs.onclose = null;
+        prevWs.onerror = null;
+        try {
+          prevWs.close();
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/ws`;
       setStatus(reconnectAttemptRef.current > 0 ? 'reconnecting' : 'connecting');
@@ -134,18 +175,25 @@ export function useWatchRoom({
       wsRef.current = ws;
 
       ws.onopen = () => {
-        if (disposedRef.current) {
-          ws.close();
+        if (effectDisposed || disposedRef.current || wsRef.current !== ws) {
+          ws.onclose = null;
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
           return;
         }
         reconnectAttemptRef.current = 0;
         setStatus('connected');
+        const joinName = memberNameRef.current || 'Guest';
+        lastJoinedNameRef.current = joinName;
         ws.send(
           JSON.stringify({
             type: 'join',
             roomCode,
             memberId,
-            name: memberNameRef.current || 'Guest',
+            name: joinName,
           } satisfies ClientWsEvent),
         );
         // Flush any events queued before socket opened (e.g. clicking a movie from Home)
@@ -158,6 +206,7 @@ export function useWatchRoom({
       };
 
       ws.onmessage = (evt) => {
+        if (effectDisposed || disposedRef.current || wsRef.current !== ws) return;
         let data: ServerWsEvent;
         try {
           data = JSON.parse(String(evt.data)) as ServerWsEvent;
@@ -295,8 +344,14 @@ export function useWatchRoom({
           return;
         }
 
+        if (data.type === 'app:reload') {
+          onAppReloadRef.current?.(data.reload);
+          return;
+        }
+
         if (data.type === 'error') {
           if (data.code === 'ROOM_FULL') {
+            effectDisposed = true;
             disposedRef.current = true;
             if (reconnectTimerRef.current) {
               window.clearTimeout(reconnectTimerRef.current);
@@ -310,7 +365,7 @@ export function useWatchRoom({
       };
 
       ws.onclose = () => {
-        if (disposedRef.current) return;
+        if (effectDisposed || disposedRef.current || wsRef.current !== ws) return;
         setStatus('reconnecting');
         const delay = Math.min(5000, 800 * Math.pow(1.4, reconnectAttemptRef.current));
         reconnectAttemptRef.current += 1;
@@ -325,11 +380,12 @@ export function useWatchRoom({
     connect();
 
     const pingInterval = window.setInterval(() => {
+      if (effectDisposed || disposedRef.current) return;
       sendEvent({ type: 'sync:ping', clientTimeMs: Date.now() });
     }, 12_000);
 
     const handleVisibility = () => {
-      if (disposedRef.current || document.visibilityState !== 'visible') return;
+      if (effectDisposed || disposedRef.current || document.visibilityState !== 'visible') return;
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
         sendEvent({ type: 'sync:ping', clientTimeMs: Date.now() });
@@ -346,6 +402,7 @@ export function useWatchRoom({
     };
 
     const handleBeforeUnload = () => {
+      effectDisposed = true;
       disposedRef.current = true;
       try {
         wsRef.current?.close(1000, 'unload');
@@ -357,6 +414,7 @@ export function useWatchRoom({
     window.addEventListener('beforeunload', handleBeforeUnload);
 
     return () => {
+      effectDisposed = true;
       disposedRef.current = true;
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('beforeunload', handleBeforeUnload);
@@ -369,15 +427,40 @@ export function useWatchRoom({
         window.clearTimeout(noticeTimerRef.current);
         noticeTimerRef.current = null;
       }
-      wsRef.current?.close();
-      wsRef.current = null;
+      const ws = wsRef.current;
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onclose = null;
+        ws.onerror = null;
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: 'leave' } satisfies ClientWsEvent));
+          } catch {
+            // ignore
+          }
+        }
+        try {
+          ws.close(1000, 'switch');
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
     };
   }, [roomCode, memberId, sendEvent, showNotice]);
 
-  // Re-join quietly when display name changes
+  // Re-join quietly only when display name actually changes after initial connect
   useEffect(() => {
-    if (roomCode && status === 'connected' && memberName) {
-      sendEvent({ type: 'join', roomCode, memberId, name: memberName });
+    const cleanName = memberName || 'Guest';
+    if (
+      roomCode &&
+      status === 'connected' &&
+      memberName &&
+      lastJoinedNameRef.current !== cleanName
+    ) {
+      lastJoinedNameRef.current = cleanName;
+      sendEvent({ type: 'join', roomCode, memberId, name: cleanName });
     }
   }, [memberName, roomCode, memberId, status, sendEvent]);
 

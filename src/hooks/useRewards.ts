@@ -126,12 +126,20 @@ export function useRewards() {
   }, [clearAdminData, refreshAdminOverview]);
 
   const register = useCallback(
-    async (username: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      username: string,
+      password: string,
+      firebaseIdToken?: string,
+    ): Promise<{ ok: boolean; error?: string }> => {
       try {
         const res = await fetch('/api/rewards/auth/register', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password }),
+          body: JSON.stringify({
+            username,
+            password,
+            ...(firebaseIdToken ? { firebaseIdToken } : {}),
+          }),
         });
         const json = await res.json();
         if (!res.ok || !json?.ok) {
@@ -386,6 +394,39 @@ export function useRewards() {
     [refreshAdminOverview, refreshMe],
   );
 
+  const broadcastForceRefresh = useCallback(
+    async (input: {
+      reloadId: string;
+      message: string;
+      delaySec: number;
+      senderMemberId?: string;
+    }): Promise<{ ok: boolean; notifiedClients?: number; error?: string }> => {
+      const token = tokenRef.current;
+      if (!token) return { ok: false, error: 'Sign in as kiro first.' };
+      try {
+        const res = await fetch('/api/rewards/admin/force-refresh', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(input),
+        });
+        const json = await res.json();
+        if (!res.ok || !json?.ok) {
+          return { ok: false, error: json?.error || 'Could not send force refresh.' };
+        }
+        return {
+          ok: true,
+          notifiedClients: Number(json.notifiedClients) || 0,
+        };
+      } catch {
+        return { ok: false, error: 'Network error sending force refresh.' };
+      }
+    },
+    [],
+  );
+
   return {
     config,
     gcashReceive,
@@ -412,5 +453,6 @@ export function useRewards() {
     updateAdminConfig,
     markManualPaid,
     rejectWithdrawal,
+    broadcastForceRefresh,
   };
 }

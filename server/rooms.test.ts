@@ -262,4 +262,10 @@ test('only the current host can play/pause, seek, or change media in a room', ()
   manager.transferHost('HOST01', 'u_guest', 5000);
   assert.equal(manager.changeMedia('HOST01', movieB, 5200, 'u_host'), null);
   assert.ok(manager.changeMedia('HOST01', movieB, 5300, 'u_guest'));
+
+  // Non-host mirror failover cannot overwrite room mirror for everyone, while host can
+  assert.equal(manager.updateMirror('HOST01', 2, true, 5400, 'u_host'), null);
+  const hostMirror = manager.updateMirror('HOST01', 1, true, 5500, 'u_guest');
+  assert.equal(hostMirror?.sourceIndex, 1);
+  assert.equal(hostMirror?.useProxy, true);
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  AppReloadAnnouncement,
   ChatMessage,
   ClientWsEvent,
   LiveRoomSummary,
@@ -12,12 +13,14 @@ interface UseWorldChatOptions {
   memberId: string;
   memberName: string;
   activeRoomCode: string | null;
+  onAppReload?: (announcement: AppReloadAnnouncement) => void;
 }
 
 export function useWorldChat({
   memberId,
   memberName,
   activeRoomCode,
+  onAppReload,
 }: UseWorldChatOptions) {
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
@@ -29,10 +32,14 @@ export function useWorldChat({
   const reconnectAttemptRef = useRef<number>(0);
   const disposedRef = useRef<boolean>(false);
 
+  const lastHelloKeyRef = useRef<string>('');
+
   const memberNameRef = useRef(memberName);
   const activeRoomCodeRef = useRef(activeRoomCode);
+  const onAppReloadRef = useRef(onAppReload);
   memberNameRef.current = memberName;
   activeRoomCodeRef.current = activeRoomCode;
+  onAppReloadRef.current = onAppReload;
 
   const sendEvent = useCallback((event: ClientWsEvent): boolean => {
     const ws = wsRef.current;
@@ -44,10 +51,31 @@ export function useWorldChat({
   }, []);
 
   useEffect(() => {
+    let effectDisposed = false;
     disposedRef.current = false;
+    reconnectAttemptRef.current = 0;
 
     const connect = () => {
-      if (disposedRef.current) return;
+      if (effectDisposed || disposedRef.current) return;
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+
+      const prevWs = wsRef.current;
+      if (prevWs) {
+        prevWs.onopen = null;
+        prevWs.onmessage = null;
+        prevWs.onclose = null;
+        prevWs.onerror = null;
+        try {
+          prevWs.close();
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/ws`;
       setStatus(reconnectAttemptRef.current > 0 ? 'reconnecting' : 'connecting');
@@ -56,23 +84,32 @@ export function useWorldChat({
       wsRef.current = ws;
 
       ws.onopen = () => {
-        if (disposedRef.current) {
-          ws.close();
+        if (effectDisposed || disposedRef.current || wsRef.current !== ws) {
+          ws.onclose = null;
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
           return;
         }
         reconnectAttemptRef.current = 0;
         setStatus('connected');
+        const helloName = memberNameRef.current || 'Guest';
+        const helloRoom = activeRoomCodeRef.current || undefined;
+        lastHelloKeyRef.current = `${memberId}:${helloName}:${helloRoom || ''}`;
         ws.send(
           JSON.stringify({
             type: 'world:hello',
             memberId,
-            name: memberNameRef.current || 'Guest',
-            roomCode: activeRoomCodeRef.current,
+            name: helloName,
+            roomCode: helloRoom,
           } satisfies ClientWsEvent),
         );
       };
 
       ws.onmessage = (evt) => {
+        if (effectDisposed || disposedRef.current || wsRef.current !== ws) return;
         let data: ServerWsEvent;
         try {
           data = JSON.parse(String(evt.data)) as ServerWsEvent;
@@ -98,11 +135,16 @@ export function useWorldChat({
             if (prev.some((m) => m.id === data.message.id)) return prev;
             return [...prev.slice(-119), data.message];
           });
+          return;
+        }
+
+        if (data.type === 'app:reload') {
+          onAppReloadRef.current?.(data.reload);
         }
       };
 
       ws.onclose = () => {
-        if (disposedRef.current) return;
+        if (effectDisposed || disposedRef.current || wsRef.current !== ws) return;
         setStatus('reconnecting');
         const delay = Math.min(5000, 900 * Math.pow(1.4, reconnectAttemptRef.current));
         reconnectAttemptRef.current += 1;
@@ -117,7 +159,7 @@ export function useWorldChat({
     connect();
 
     const handleVisibility = () => {
-      if (disposedRef.current || document.visibilityState !== 'visible') return;
+      if (effectDisposed || disposedRef.current || document.visibilityState !== 'visible') return;
       const ws = wsRef.current;
       if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
         if (reconnectTimerRef.current) {
@@ -132,24 +174,39 @@ export function useWorldChat({
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
+      effectDisposed = true;
       disposedRef.current = true;
       document.removeEventListener('visibilitychange', handleVisibility);
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
       }
-      wsRef.current?.close();
-      wsRef.current = null;
+      const ws = wsRef.current;
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onclose = null;
+        ws.onerror = null;
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
     };
   }, [memberId]);
 
   // Sync display name or active room changes immediately to global presence
   useEffect(() => {
-    if (status === 'connected') {
+    const helloName = memberName || 'Guest';
+    const helloKey = `${memberId}:${helloName}:${activeRoomCode || ''}`;
+    if (status === 'connected' && lastHelloKeyRef.current !== helloKey) {
+      lastHelloKeyRef.current = helloKey;
       sendEvent({
         type: 'world:hello',
         memberId,
-        name: memberName || 'Guest',
+        name: helloName,
         roomCode: activeRoomCode,
       });
     }

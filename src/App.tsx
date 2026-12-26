@@ -25,8 +25,10 @@ import {
   Users,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import type {
+  AppReloadAnnouncement,
   LiveTvChannelSummary,
   MediaDetail,
   MediaItem,
@@ -35,8 +37,9 @@ import type {
   SubtitleTrack,
 } from './shared/types';
 import { parseSubtitles, type SubtitleCue } from './shared/subtitles';
+import { splitSearchResultsByKind } from './shared/searchFilter';
 import { generateRoomCode, normalizeRoomCode } from './shared/sync';
-import { isBilibiliVideoUrl, isResolvableVideoPageUrl } from './shared/videoLinks';
+import { isBilibiliVideoUrl, isPornhubVideoUrl, isResolvableVideoPageUrl } from './shared/videoLinks';
 import {
   getDefaultGuestName,
   getOrCreateMemberId,
@@ -74,6 +77,11 @@ import {
   saveCustomLinkToFirestore,
   subscribePublicCustomLinks,
 } from './lib/customLinksDb';
+import {
+  generateReloadId,
+  publishAppReloadToFirestore,
+  subscribeAppReload,
+} from './lib/appControlDb';
 import { AppAuthHandoff } from './components/AppAuthHandoff';
 import { CustomLinkSheet, type SaveCustomCatalogPayload } from './components/CustomLinkSheet';
 import { WorldChatView } from './components/WorldChatView';
@@ -88,6 +96,8 @@ type FeedCategory =
   | 'kdrama'
   | 'anime'
   | 'aireels'
+  | 'porn'
+  | 'pornai'
   | 'action'
   | 'horror'
   | 'comedy'
@@ -98,6 +108,8 @@ const CATEGORY_TABS: Array<{ id: FeedCategory; label: string }> = [
   { id: 'trending', label: 'Trending' },
   { id: 'livetv', label: 'Live TV' },
   { id: 'aireels', label: 'AI Reels' },
+  { id: 'porn', label: 'Porn' },
+  { id: 'pornai', label: 'PornAi' },
   { id: 'movie', label: 'Movies' },
   { id: 'tv', label: 'TV & Series' },
   { id: 'kdrama', label: 'K-Drama' },
@@ -200,6 +212,10 @@ export default function App() {
   const [liveChannelMeta, setLiveChannelMeta] = useState<LiveTvChannelSummary[]>([]);
   const [checkingChannels, setCheckingChannels] = useState(false);
   const [joinRejectedNotice, setJoinRejectedNotice] = useState('');
+  const [pendingAppReload, setPendingAppReload] = useState<AppReloadAnnouncement | null>(null);
+  const [reloadCountdownSec, setReloadCountdownSec] = useState(0);
+  const triggeredReloadIdsRef = useRef<Set<string>>(new Set());
+  const handledReloadIdsRef = useRef<Set<string>>(new Set());
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -223,6 +239,10 @@ export default function App() {
   const [discoverLoading, setDiscoverLoading] = useState(false);
   const searchSeqRef = useRef<number>(0);
   const searchAllAbortRef = useRef<AbortController | null>(null);
+  const splitSearch = useMemo(
+    () => splitSearchResultsByKind(searchItems, searchQuery),
+    [searchItems, searchQuery],
+  );
 
   // Active room media / streams / subtitles
   const [activeDetail, setActiveDetail] = useState<MediaDetail | null>(null);
@@ -245,6 +265,7 @@ export default function App() {
 
   const localSubtitleCuesMapRef = useRef<Map<string, SubtitleCue[]>>(new Map());
   const lastResolvedKeyRef = useRef<string>('');
+  const lastRoomMirrorRef = useRef<{ key: string; sourceIndex: number; useProxy: boolean } | null>(null);
   const resolveSeqRef = useRef<number>(0);
   const subLoadSeqRef = useRef<number>(0);
   const preferredSubLangRef = useRef<string>('');
@@ -321,11 +342,27 @@ export default function App() {
     async (roomMedia: RoomMediaState) => {
       const key = `${roomMedia.id}:${roomMedia.season}:${roomMedia.episode}:${roomMedia.customUrl || ''}`;
       if (lastResolvedKeyRef.current === key) {
-        setActiveSourceIndex(roomMedia.sourceIndex || 0);
-        setUseProxy(Boolean(roomMedia.useProxy));
+        const nextIdx = roomMedia.sourceIndex || 0;
+        const nextProxy = Boolean(roomMedia.useProxy);
+        const prevMirror = lastRoomMirrorRef.current;
+        if (
+          !prevMirror ||
+          prevMirror.key !== key ||
+          prevMirror.sourceIndex !== nextIdx ||
+          prevMirror.useProxy !== nextProxy
+        ) {
+          lastRoomMirrorRef.current = { key, sourceIndex: nextIdx, useProxy: nextProxy };
+          setActiveSourceIndex(nextIdx);
+          setUseProxy(nextProxy);
+        }
         return;
       }
       lastResolvedKeyRef.current = key;
+      lastRoomMirrorRef.current = {
+        key,
+        sourceIndex: roomMedia.sourceIndex || 0,
+        useProxy: typeof roomMedia.useProxy === 'boolean' ? roomMedia.useProxy : true,
+      };
       const resolveSeq = ++resolveSeqRef.current;
       setStreamWarning('');
       setSubtitles([]);
@@ -359,10 +396,11 @@ export default function App() {
 
         if (isResolvableVideoPageUrl(roomMedia.customUrl)) {
           const isBili = isBilibiliVideoUrl(roomMedia.customUrl);
+          const isPh = isPornhubVideoUrl(roomMedia.customUrl);
           setStreamLoading(true);
           setSources([]);
           setActiveSourceIndex(0);
-          setUseProxy(Boolean(roomMedia.useProxy));
+          setUseProxy(isPh ? true : Boolean(roomMedia.useProxy));
           try {
             const res = await fetch(
               `/api/video/resolve?url=${encodeURIComponent(roomMedia.customUrl)}`,
@@ -375,7 +413,9 @@ export default function App() {
                 json?.error ||
                   (isBili
                     ? 'Could not load this Bilibili video. Check if the video is public or available.'
-                    : 'Could not load this Facebook video. Make sure the post is set to Public.'),
+                    : isPh
+                      ? 'Could not load this direct video link.'
+                      : 'Could not load this Facebook video. Make sure the post is set to Public.'),
               );
               return;
             }
@@ -383,7 +423,7 @@ export default function App() {
             setSources(resolvedSources);
             const safeIdx = Math.min(roomMedia.sourceIndex || 0, resolvedSources.length - 1);
             setActiveSourceIndex(safeIdx);
-            setUseProxy(Boolean(roomMedia.useProxy));
+            setUseProxy(isPh ? true : Boolean(roomMedia.useProxy));
             setStreamWarning('');
 
             if (
@@ -404,7 +444,9 @@ export default function App() {
             setStreamWarning(
               isBili
                 ? 'Network error while resolving Bilibili video link.'
-                : 'Network error while resolving Facebook video link.',
+                : isPh
+                  ? 'Network error while resolving direct video link.'
+                  : 'Network error while resolving Facebook video link.',
             );
           } finally {
             if (resolveSeq === resolveSeqRef.current) setStreamLoading(false);
@@ -457,9 +499,10 @@ export default function App() {
         const list = bundle?.sources || [];
         setSources(list);
         const safeIdx = Math.min(roomMedia.sourceIndex || 0, Math.max(0, list.length - 1));
+        const resolvedProxy = typeof roomMedia.useProxy === 'boolean' ? roomMedia.useProxy : true;
+        lastRoomMirrorRef.current = { key, sourceIndex: safeIdx, useProxy: resolvedProxy };
         setActiveSourceIndex(safeIdx);
-        // MovieBox CDNs reject browser User-Agents (HTTP 428); always route catalog streams via proxy/compat
-        setUseProxy(true);
+        setUseProxy(resolvedProxy);
         setStreamWarning(
           bundle?.warning || (list.length === 0 ? 'No playable mirror found for this episode.' : ''),
         );
@@ -559,10 +602,55 @@ export default function App() {
       setRoomCode(null);
       syncUrlRoom(null);
       setView('home');
-      window.setTimeout(() => setJoinRejectedNotice(''), 7000);
     },
     [syncUrlRoom],
   );
+
+  const executeAppReload = useCallback((reloadId: string) => {
+    try {
+      localStorage.setItem('sabaywatch_last_reload_id', reloadId);
+    } catch {
+      // ignore storage failure
+    }
+    window.location.reload();
+  }, []);
+
+  const handleIncomingAppReload = useCallback((announcement: AppReloadAnnouncement) => {
+    if (!announcement?.reloadId) return;
+    if (triggeredReloadIdsRef.current.has(announcement.reloadId)) return;
+    if (handledReloadIdsRef.current.has(announcement.reloadId)) return;
+    try {
+      if (localStorage.getItem('sabaywatch_last_reload_id') === announcement.reloadId) {
+        return;
+      }
+    } catch {
+      // ignore storage failure
+    }
+    handledReloadIdsRef.current.add(announcement.reloadId);
+    setPendingAppReload(announcement);
+    setReloadCountdownSec(Math.max(0, announcement.delaySec));
+  }, []);
+
+  useEffect(() => {
+    if (!pendingAppReload) return;
+    if (pendingAppReload.delaySec <= 0) {
+      const quickTimer = window.setTimeout(() => {
+        executeAppReload(pendingAppReload.reloadId);
+      }, 350);
+      return () => window.clearTimeout(quickTimer);
+    }
+    const timer = window.setInterval(() => {
+      setReloadCountdownSec((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(timer);
+          executeAppReload(pendingAppReload.reloadId);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pendingAppReload, executeAppReload]);
 
   const room = useWatchRoom({
     roomCode,
@@ -571,12 +659,14 @@ export default function App() {
     onRemoteMedia: handleRemoteMedia,
     onRemoteSubtitle: handleRemoteSubtitle,
     onJoinRejected: handleJoinRejected,
+    onAppReload: handleIncomingAppReload,
   });
 
   const world = useWorldChat({
     memberId,
     memberName,
     activeRoomCode: roomCode,
+    onAppReload: handleIncomingAppReload,
   });
 
   const rewards = useRewards();
@@ -728,6 +818,18 @@ export default function App() {
       },
     );
   }, []);
+
+  // Subscribe to admin update announcements & force-reload signals across ais-dev & ais-pre
+  useEffect(() => {
+    return subscribeAppReload(
+      (announcement) => {
+        handleIncomingAppReload(announcement);
+      },
+      (err) => {
+        console.warn('Could not subscribe to app reload control:', err.message);
+      },
+    );
+  }, [handleIncomingAppReload]);
 
   // Detect any local-only saved links (from data/custom-catalog.json on this server instance)
   useEffect(() => {
@@ -1062,7 +1164,7 @@ export default function App() {
         customSubtitleUrl: item.customSubtitleUrl,
         customSubtitleLabel: item.customSubtitleUrl ? 'Custom Subtitle' : undefined,
         sourceIndex: 0,
-        useProxy: !isCustom,
+        useProxy: !isCustom || (item.customUrl ? isPornhubVideoUrl(item.customUrl) : false),
         selectedSubtitleId: null,
       };
       setView('room');
@@ -1119,7 +1221,7 @@ export default function App() {
         customSubtitleUrl: subtitleUrl || undefined,
         customSubtitleLabel: subtitleUrl ? 'Custom Subtitle' : undefined,
         sourceIndex: 0,
-        useProxy: false,
+        useProxy: isPornhubVideoUrl(videoUrl),
         selectedSubtitleId: null,
       };
       setView('room');
@@ -1362,12 +1464,23 @@ export default function App() {
       if (clean.length < 4) return;
       setMemberName(displayName);
       saveName(displayName);
-      lastResolvedKeyRef.current = '';
+      if (clean !== roomCode) {
+        resolveSeqRef.current += 1;
+        setSources([]);
+        setSubtitles([]);
+        setSelectedSubtitleId(null);
+        setSubtitleCues([]);
+        setActiveDetail(null);
+        setStreamWarning('');
+        setStreamLoading(false);
+        lastResolvedKeyRef.current = '';
+        lastRoomMirrorRef.current = null;
+      }
       setRoomCode(clean);
       syncUrlRoom(clean);
       setView('room');
     },
-    [syncUrlRoom],
+    [roomCode, syncUrlRoom],
   );
 
   const handleCreateRoom = useCallback(
@@ -1394,6 +1507,7 @@ export default function App() {
     setActiveDetail(null);
     setStreamWarning('');
     lastResolvedKeyRef.current = '';
+    lastRoomMirrorRef.current = null;
     setView('home');
   }, [room, syncUrlRoom]);
 
@@ -1518,10 +1632,12 @@ export default function App() {
   }, []);
 
   const handleMirrorChange = useCallback(
-    (nextIndex: number, nextUseProxy: boolean) => {
+    (nextIndex: number, nextUseProxy: boolean, isAutoFailover = false) => {
       setActiveSourceIndex(nextIndex);
       setUseProxy(nextUseProxy);
-      room.sendMirrorSwitch(nextIndex, nextUseProxy);
+      if (room.isHost && !isAutoFailover) {
+        room.sendMirrorSwitch(nextIndex, nextUseProxy);
+      }
     },
     [room],
   );
@@ -1569,6 +1685,19 @@ export default function App() {
     );
     return [...customItems, ...rest];
   }, [cloudCustomLinks, localCustomLinks, category, feedItems]);
+
+  const savedDirectLinks = useMemo(() => {
+    const seen = new Set<string>();
+    const out: MediaItem[] = [];
+    for (const item of [...cloudCustomLinks, ...localCustomLinks]) {
+      if (!item.customUrl) continue;
+      const key = `${item.id}|${item.customUrl}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+    return out;
+  }, [cloudCustomLinks, localCustomLinks]);
 
   const rankedItems = useMemo(() => visibleFeedItems.slice(0, 12), [visibleFeedItems]);
   const newReleaseItems = useMemo(
@@ -1794,21 +1923,6 @@ export default function App() {
         <div className={showPipLayout ? 'hidden' : undefined}>
         {view === 'home' && (
           <div className="space-y-6 sm:space-y-8">
-            {joinRejectedNotice && (
-              <div
-                role="alert"
-                className="flex items-center justify-between gap-3 rounded-xl border border-[#EC4899]/45 bg-[#2A1424] px-4 py-2.5 text-xs font-medium text-[#FBCFE8]"
-              >
-                <span>{joinRejectedNotice}</span>
-                <button
-                  type="button"
-                  onClick={() => setJoinRejectedNotice('')}
-                  className="shrink-0 text-[#F472B6] hover:text-white"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
             {/* Full-bleed Featured Hero Carousel with overlaid tabs & search bar */}
             <HeroCarousel
               items={visibleFeedItems}
@@ -2116,20 +2230,35 @@ export default function App() {
 
               {!feedLoading && !feedError && (
                 <>
-                  <div
-                    data-testid="catalog-grid"
-                    className="grid grid-cols-3 gap-2.5 sm:gap-3.5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
-                  >
-                    {visibleFeedItems.map((item) => (
-                      <PosterCard
-                        key={item.id}
-                        item={item}
-                        className="poster-grid-card"
-                        onSelect={handleSelectCard}
-                        onDelete={canDeleteCustomItem(item) ? handleDeleteCustomItem : undefined}
-                      />
-                    ))}
-                  </div>
+                  {visibleFeedItems.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-[#252530] bg-[#16161D] px-6 py-10 text-center">
+                      <p className="text-sm font-medium text-[#E4E4E7]">
+                        No saved links in {activeCategoryLabel} yet.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => openDialog('link')}
+                        className="min-h-[42px] rounded-xl bg-[#8B5CF6] px-4 text-xs font-semibold text-white hover:bg-[#9F6BFF]"
+                      >
+                        Paste &amp; Save Link
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="catalog-grid"
+                      className="grid grid-cols-3 gap-2.5 sm:gap-3.5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+                    >
+                      {visibleFeedItems.map((item) => (
+                        <PosterCard
+                          key={item.id}
+                          item={item}
+                          className="poster-grid-card"
+                          onSelect={handleSelectCard}
+                          onDelete={canDeleteCustomItem(item) ? handleDeleteCustomItem : undefined}
+                        />
+                      ))}
+                    </div>
+                  )}
 
                   {feedHasMore && (
                     <div className="flex justify-center pt-2">
@@ -2605,19 +2734,93 @@ export default function App() {
 
             {searchItems.length > 0 && (
               <>
-                <div
-                  data-testid="search-results-grid"
-                  className="grid grid-cols-3 gap-2.5 sm:gap-3.5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
-                >
-                  {searchItems.map((item) => (
-                    <PosterCard
-                      key={item.id}
-                      item={item}
-                      className="poster-grid-card"
-                      onSelect={handleSelectCard}
-                    />
-                  ))}
-                </div>
+                {(searchType === 0 || searchType === 1 || searchType === 2) &&
+                splitSearch.shouldSeparate ? (
+                  <div data-testid="search-results-separated" className="space-y-8">
+                    {splitSearch.general.length > 0 && (
+                      <section className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="font-display text-base font-bold text-white sm:text-lg">
+                            Movies & Series
+                            <span className="ml-2 text-xs font-medium text-[#8E8E98] tabular-nums">
+                              ({splitSearch.general.length})
+                            </span>
+                          </h2>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                          {splitSearch.general.map((item) => (
+                            <PosterCard
+                              key={item.id}
+                              item={item}
+                              className="poster-grid-card"
+                              onSelect={handleSelectCard}
+                            />
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {splitSearch.hentai.length > 0 && (
+                      <section className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="font-display text-base font-bold text-[#F9A8D4] sm:text-lg">
+                            Hentai
+                            <span className="ml-2 text-xs font-medium text-[#8E8E98] tabular-nums">
+                              ({splitSearch.hentai.length})
+                            </span>
+                          </h2>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                          {splitSearch.hentai.map((item) => (
+                            <PosterCard
+                              key={item.id}
+                              item={item}
+                              className="poster-grid-card"
+                              onSelect={handleSelectCard}
+                            />
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {splitSearch.porn.length > 0 && (
+                      <section className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="font-display text-base font-bold text-[#FDA4AF] sm:text-lg">
+                            Porn
+                            <span className="ml-2 text-xs font-medium text-[#8E8E98] tabular-nums">
+                              ({splitSearch.porn.length})
+                            </span>
+                          </h2>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                          {splitSearch.porn.map((item) => (
+                            <PosterCard
+                              key={item.id}
+                              item={item}
+                              className="poster-grid-card"
+                              onSelect={handleSelectCard}
+                            />
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    data-testid="search-results-grid"
+                    className="grid grid-cols-3 gap-2.5 sm:gap-3.5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+                  >
+                    {searchItems.map((item) => (
+                      <PosterCard
+                        key={item.id}
+                        item={item}
+                        className="poster-grid-card"
+                        onSelect={handleSelectCard}
+                      />
+                    ))}
+                  </div>
+                )}
 
                 {searchHasMore && (
                   <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
@@ -2696,7 +2899,17 @@ export default function App() {
             adminWithdrawals={rewards.adminWithdrawals}
             adminIncomeLogs={rewards.adminIncomeLogs}
             loading={rewards.loading}
-            onRegister={rewards.register}
+            onRegister={async (uname, pwd) => {
+              let idToken: string | undefined;
+              if (firebaseUser) {
+                try {
+                  idToken = await firebaseUser.getIdToken();
+                } catch {
+                  idToken = undefined;
+                }
+              }
+              return rewards.register(uname, pwd, idToken);
+            }}
             onLogin={rewards.login}
             onLogout={rewards.logout}
             onRefresh={rewards.refreshMe}
@@ -2709,6 +2922,49 @@ export default function App() {
             onUpdateConfig={rewards.updateAdminConfig}
             onMarkManualPaid={rewards.markManualPaid}
             onRejectWithdrawal={rewards.rejectWithdrawal}
+            isGoogleAdmin={isAdminUser(firebaseUser)}
+            googleEmail={firebaseUser?.email || null}
+            onConnectGoogleAdmin={async () => {
+              try {
+                await signInWithGoogle();
+              } catch {
+                // popup cancelled or blocked
+              }
+            }}
+            onBroadcastForceRefresh={async ({ message, delaySec }) => {
+              const reloadId = generateReloadId();
+              triggeredReloadIdsRef.current.add(reloadId);
+              const wsRes = await rewards.broadcastForceRefresh({
+                reloadId,
+                message,
+                delaySec,
+                senderMemberId: memberId,
+              });
+              let syncedFirestore = false;
+              if (firebaseUser && isAdminUser(firebaseUser)) {
+                try {
+                  await publishAppReloadToFirestore(
+                    {
+                      reloadId,
+                      message,
+                      delaySec,
+                      senderMemberId: memberId,
+                      announcedBy: 'kiro',
+                    },
+                    firebaseUser,
+                  );
+                  syncedFirestore = true;
+                } catch {
+                  syncedFirestore = false;
+                }
+              }
+              return {
+                ok: wsRes.ok || syncedFirestore,
+                notifiedWs: wsRes.notifiedClients ?? 0,
+                syncedFirestore,
+                error: !wsRes.ok && !syncedFirestore ? wsRes.error : undefined,
+              };
+            }}
           />
         )}
         </div>
@@ -3287,8 +3543,178 @@ export default function App() {
         onSignInCloud={handleSignInCloud}
         onSignOutCloud={handleSignOutCloud}
         onSyncLocalToCloud={handleSyncLocalToCloud}
+        savedLinks={savedDirectLinks}
+        onSelectSavedLink={(item) => {
+          setSheetOpen(false);
+          void handleSelectMovie(item, 1, 1);
+        }}
         onSaveToCatalog={handleSaveCustomToCatalog}
       />
+
+      {/* Centered Neon Popup Notice (Host-only lock / Room capacity alerts) */}
+      {!showPipLayout && joinRejectedNotice && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="room-notice-title"
+          onClick={() => setJoinRejectedNotice('')}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-gradient-to-br from-[#A855F7]/75 via-[#EC4899]/60 to-[#22D3EE]/75 p-[1px] shadow-[0_0_44px_rgba(168,85,247,0.38),0_0_26px_rgba(34,211,238,0.22)]"
+          >
+            <div className="relative overflow-hidden rounded-[15px] bg-[#0B0B14]/95 p-5 sm:p-6">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-16 left-1/2 h-36 w-56 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#A855F7]/25 via-[#EC4899]/20 to-[#22D3EE]/25 blur-3xl"
+              />
+
+              <div className="relative flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#A855F7]/45 bg-gradient-to-br from-[#A855F7]/25 via-[#EC4899]/15 to-[#06B6D4]/25 text-[#F3E8FF] shadow-[0_0_18px_rgba(168,85,247,0.35)]">
+                    {roomCode ? (
+                      <Crown className="h-5 w-5 text-[#FBBF24]" aria-hidden="true" />
+                    ) : (
+                      <Lock className="h-5 w-5 text-[#F472B6]" aria-hidden="true" />
+                    )}
+                  </div>
+                  <div>
+                    <h2 id="room-notice-title" className="font-display text-base font-bold text-white">
+                      {roomCode ? 'Host Controls Playback' : 'Room Notice'}
+                    </h2>
+                    {roomCode && (
+                      <p className="mt-0.5 text-[11px] font-medium text-[#A1A1B5]">
+                        Active room{' '}
+                        <span className="font-mono font-bold text-[#67E8F9]">{roomCode}</span>
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setJoinRejectedNotice('')}
+                  aria-label="Close popup"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#A1A1B5] transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <p className="relative mt-4 text-sm leading-relaxed text-[#E4E4E7]">
+                {joinRejectedNotice}
+              </p>
+
+              <div className="relative mt-5 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setJoinRejectedNotice('')}
+                  className="min-h-[42px] rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-semibold text-[#D4D4D8] transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  Dismiss
+                </button>
+                {roomCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const stayOnSearch = view === 'search';
+                      setJoinRejectedNotice('');
+                      setSheetOpen(false);
+                      handleLeaveRoom();
+                      if (stayOnSearch) {
+                        setView('search');
+                      }
+                    }}
+                    className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#EC4899] via-[#A855F7] to-[#06B6D4] px-5 text-xs font-bold text-white shadow-[0_0_24px_rgba(236,72,153,0.45),0_0_16px_rgba(34,211,238,0.35)] transition-all hover:brightness-110 active:scale-[0.98]"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    Out from Room
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingAppReload && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="app-update-title"
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-gradient-to-br from-[#22D3EE]/85 via-[#A855F7]/80 to-[#EC4899]/85 p-[1px] shadow-[0_0_48px_rgba(34,211,238,0.38),0_0_28px_rgba(236,72,153,0.3)]">
+            <div className="relative overflow-hidden rounded-[15px] bg-[#0B0B14]/95 p-5 sm:p-6">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-16 left-1/2 h-36 w-60 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#22D3EE]/25 via-[#A855F7]/25 to-[#EC4899]/25 blur-3xl"
+              />
+
+              <div className="relative flex items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#22D3EE]/50 bg-gradient-to-br from-[#22D3EE]/20 via-[#A855F7]/20 to-[#EC4899]/20 text-[#67E8F9] shadow-[0_0_20px_rgba(34,211,238,0.35)]">
+                  <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <h2 id="app-update-title" className="font-display text-base font-bold text-white">
+                    App Update &amp; Fixes
+                  </h2>
+                  <p className="mt-0.5 text-[11px] font-medium text-[#A1A1B5]">
+                    Announcement from{' '}
+                    <span className="font-mono font-bold text-[#67E8F9]">
+                      {pendingAppReload.announcedBy || 'kiro'}
+                    </span>
+                  </p>
+                </div>
+              </div>
+
+              <p className="relative mt-4 text-sm leading-relaxed text-[#E4E4E7]">
+                {pendingAppReload.message}
+              </p>
+
+              <div className="relative mt-4 space-y-2">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#22D3EE] via-[#A855F7] to-[#EC4899] transition-all duration-700"
+                    style={{
+                      width:
+                        pendingAppReload.delaySec > 0
+                          ? `${Math.max(
+                              8,
+                              Math.min(
+                                100,
+                                Math.round(
+                                  ((pendingAppReload.delaySec - reloadCountdownSec) /
+                                    pendingAppReload.delaySec) *
+                                    100,
+                                ),
+                              ),
+                            )}%`
+                          : '100%',
+                    }}
+                  />
+                </div>
+                <p className="text-center text-xs font-semibold text-[#A5F3FC] tabular-nums">
+                  {reloadCountdownSec > 0
+                    ? `Refreshing automatically in ${reloadCountdownSec}s...`
+                    : 'Reloading app now...'}
+                </p>
+              </div>
+
+              <div className="relative mt-4 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => executeAppReload(pendingAppReload.reloadId)}
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#06B6D4] via-[#A855F7] to-[#EC4899] px-5 text-xs font-bold text-white shadow-[0_0_24px_rgba(34,211,238,0.4),0_0_16px_rgba(236,72,153,0.35)] transition-all hover:brightness-110 active:scale-[0.98]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  Reload Now
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

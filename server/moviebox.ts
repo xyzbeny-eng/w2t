@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
 import type { MediaDetail, MediaItem, MediaSeason, StreamBundle, StreamSource, SubtitleTrack } from '../src/shared/types';
+import {
+  filterSearchItemsForMode,
+  HENTAI_QUERY_RE,
+  PORN_QUERY_RE,
+  type SearchAdultFilter,
+} from '../src/shared/searchFilter';
 import { validateExternalUrlSyntax } from './security';
 
 const HOST_POOL = [
@@ -1339,15 +1345,22 @@ export class MovieBoxService {
     query: string,
     page = 1,
     subjectType = 0,
+    adultFilter: SearchAdultFilter = 'all',
   ): Promise<{ items: MediaItem[]; host: string; hasMore: boolean; totalCount: number }> {
-    const q = query.trim();
+    const rawQuery = query.trim();
+    const q =
+      rawQuery ||
+      (adultFilter === 'hentai' ? 'hentai' : adultFilter === 'porn' ? 'porn' : '');
     if (!q) {
       return { items: [], host: new URL(this.getActiveHost()).hostname, hasMore: false, totalCount: 0 };
     }
 
     const safePage = Math.max(1, page);
     const normalizedQuery = q.toLowerCase();
-    if (normalizedQuery === 'ai reels' || normalizedQuery === 'ai reel' || normalizedQuery === 'aireels') {
+    if (
+      adultFilter === 'all' &&
+      (normalizedQuery === 'ai reels' || normalizedQuery === 'ai reel' || normalizedQuery === 'aireels')
+    ) {
       const feed = await this.getFeed('aireels', safePage);
       return {
         items: feed.items,
@@ -1357,7 +1370,7 @@ export class MovieBoxService {
       };
     }
 
-    const cacheKey = `search:${normalizedQuery}:${safePage}:${subjectType}`;
+    const cacheKey = `search:${normalizedQuery}:${safePage}:${subjectType}:${adultFilter}`;
     const hit = this.getCached<{
       items: MediaItem[];
       host: string;
@@ -1396,6 +1409,26 @@ export class MovieBoxService {
           data: { keyword: q, page: 1, perPage: 20, subjectType: 2 },
         }),
       );
+      if (adultFilter === 'hentai' && !HENTAI_QUERY_RE.test(q)) {
+        calls.push(
+          this.request('POST', '/wefeed-mobile-bff/subject-api/search', {
+            data: { keyword: `${q} hentai`, page: 1, perPage: 20, subjectType: 0 },
+          }),
+        );
+      } else if (adultFilter === 'porn') {
+        calls.push(
+          this.request('POST', '/wefeed-mobile-bff/subject-api/search', {
+            data: { keyword: q, page: 1, perPage: 20, subjectType: 7 },
+          }),
+        );
+        if (!PORN_QUERY_RE.test(q)) {
+          calls.push(
+            this.request('POST', '/wefeed-mobile-bff/subject-api/search', {
+              data: { keyword: `${q} porn`, page: 1, perPage: 20, subjectType: 0 },
+            }),
+          );
+        }
+      }
     }
 
     const settled = await Promise.allSettled(calls);
@@ -1430,12 +1463,19 @@ export class MovieBoxService {
       }
     }
 
-    const items = rankSearchResults(collected, q);
+    const ranked = rankSearchResults(collected, q);
+    const items = filterSearchItemsForMode(ranked, q, adultFilter);
     const hasMore = anyHasMore && items.length > 0 && baseUpstreamPage + 4 < 100;
+    const resolvedTotal =
+      adultFilter === 'all'
+        ? totalCount || items.length
+        : hasMore
+          ? Math.max(items.length, totalCount)
+          : items.length;
 
     return this.setCached(
       cacheKey,
-      { items, host: activeHost, hasMore, totalCount: totalCount || items.length },
+      { items, host: activeHost, hasMore, totalCount: resolvedTotal },
       2 * 60_000,
     );
   }

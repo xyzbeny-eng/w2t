@@ -333,9 +333,13 @@ export class RoomManager {
     sourceIndex: number,
     useProxy: boolean,
     nowMs = Date.now(),
+    actorId?: string,
   ): RoomMediaState | null {
     const room = this.rooms.get(roomCode);
     if (!room || !room.media) return null;
+    if (actorId && room.hostId && actorId !== room.hostId) {
+      return null;
+    }
     room.media = {
       ...room.media,
       sourceIndex: Math.max(0, sourceIndex),

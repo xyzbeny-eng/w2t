@@ -44,6 +44,8 @@
           "enum": [
             "trending",
             "aireels",
+            "porn",
+            "pornai",
             "movie",
             "tv",
             "kdrama",
@@ -120,6 +122,62 @@
         }
       },
       "required": ["enabled"]
+    },
+    "AppControl": {
+      "title": "AppControl",
+      "description": "Admin-issued live update announcement and force-reload signal synced across ais-dev and ais-pre.",
+      "type": "object",
+      "properties": {
+        "reloadId": {
+          "type": "string",
+          "description": "Unique reload broadcast identifier prefixed with reload-.",
+          "minLength": 11,
+          "maxLength": 64,
+          "pattern": "^reload-[a-zA-Z0-9_-]{4,56}$"
+        },
+        "message": {
+          "type": "string",
+          "description": "Update announcement message displayed to joined users before reloading.",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "delaySec": {
+          "type": "integer",
+          "description": "Seconds to display the announcement popup before reloading (0 to 15)."
+        },
+        "senderMemberId": {
+          "type": "string",
+          "description": "Member ID of the admin browser tab that issued the broadcast.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "announcedBy": {
+          "type": "string",
+          "description": "Display label of the admin issuer.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the verified admin who pushed the update.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned timestamp of the reload announcement."
+        }
+      },
+      "required": [
+        "reloadId",
+        "message",
+        "delaySec",
+        "senderMemberId",
+        "announcedBy",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -130,6 +188,10 @@
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },
       "description": "Server-managed admin privilege markers."
+    },
+    "/appControl/{controlId}": {
+      "schema": { "$ref": "#/entities/AppControl" },
+      "description": "Live update announcement and cross-origin reload control document (live)."
     }
   }
 }

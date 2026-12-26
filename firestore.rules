@@ -14,6 +14,10 @@ service cloud.firestore {
       return id is string && id.size() >= 11 && id.size() <= 72 && id.matches('^custom-[a-zA-Z0-9_\\-]{4,64}$');
     }
 
+    function isValidReloadId(id) {
+      return id is string && id.size() >= 11 && id.size() <= 64 && id.matches('^reload-[a-zA-Z0-9_\\-]{4,56}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -41,6 +45,8 @@ service cloud.firestore {
       return cat is string && cat in [
         'trending',
         'aireels',
+        'porn',
+        'pornai',
         'movie',
         'tv',
         'kdrama',
@@ -108,9 +114,71 @@ service cloud.firestore {
       );
     }
 
+    function isValidAppControl(data) {
+      return (
+        data.keys().hasAll([
+          'reloadId',
+          'message',
+          'delaySec',
+          'senderMemberId',
+          'announcedBy',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'reloadId',
+          'message',
+          'delaySec',
+          'senderMemberId',
+          'announcedBy',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        isValidReloadId(data.reloadId) &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 280 &&
+        data.delaySec is int && data.delaySec >= 0 && data.delaySec <= 15 &&
+        data.senderMemberId is string && data.senderMemberId.size() >= 1 && data.senderMemberId.size() <= 64 &&
+        data.announcedBy is string && data.announcedBy.size() >= 1 && data.announcedBy.size() <= 32 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedAt is timestamp
+      );
+    }
+
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && isSignedIn() && request.auth.uid == adminUid;
       allow list, create, update, delete: if false;
+    }
+
+    match /appControl/{controlId} {
+      allow get: if isValidId(controlId) && controlId == 'live';
+      allow list, delete: if false;
+
+      allow create: if (
+        isAdmin() &&
+        isValidId(controlId) &&
+        controlId == 'live' &&
+        isValidAppControl(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time
+      );
+
+      allow update: if (
+        isAdmin() &&
+        isValidId(controlId) &&
+        controlId == 'live' &&
+        isValidAppControl(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'reloadId',
+          'message',
+          'delaySec',
+          'senderMemberId',
+          'announcedBy',
+          'updatedByUid',
+          'updatedAt'
+        ])
+      );
     }
 
     match /customLinks/{linkId} {

@@ -875,14 +875,14 @@ export function RoomPanel({
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[#F5F5F7]">
                 <Link2 className="h-3.5 w-3.5 text-[#A78BFA]" />
-                Direct Link / Facebook Video
+                Direct Link / FB / Bilibili
               </div>
               <input
                 type="url"
                 required
                 value={customVideoUrl}
                 onChange={(e) => setCustomVideoUrl(e.target.value)}
-                placeholder="https://www.facebook.com/share/v/... or .mp4"
+                placeholder="https://facebook.com/... or bili.im/... or .mp4"
                 className="min-h-[42px] w-full rounded-xl border border-[#2A2A34] bg-[#1A1A20] px-3 text-xs text-[#F5F5F7] placeholder:text-[#71717A] focus:border-[#8B5CF6] focus:outline-none"
               />
               <input

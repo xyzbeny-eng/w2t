@@ -52,7 +52,7 @@ interface SyncedPlayerProps {
   onHostHeartbeat?: (isPlaying: boolean, positionSec: number) => void;
   onWatchHeartbeat?: (isPlaying: boolean, positionSec: number) => void;
   onUserSeek: (positionSec: number) => void;
-  onAutoMirrorChange: (nextIndex: number, nextUseProxy: boolean) => void;
+  onAutoMirrorChange: (nextIndex: number, nextUseProxy: boolean, isAutoFailover?: boolean) => void;
   onToggleSubtitles: () => void;
   onRequestResync: () => void;
   onOpenSources: () => void;
@@ -164,10 +164,12 @@ export function SyncedPlayer({
   const [mirrorNotice, setMirrorNotice] = useState<string>('');
   const [compatMode, setCompatMode] = useState(false);
   const [compatBaseSec, setCompatBaseSec] = useState(0);
+  const [liveCompatSeq, setLiveCompatSeq] = useState(0);
   const [volumeBoost, setVolumeBoost] = useState<number>(1.0); // default 1.0x keeps native hardware A/V lip-sync zero-lag
   const autoplayBlockedRef = useRef(false);
   const isBufferingRef = useRef(false);
   const playerErrorRef = useRef('');
+  const playbackRef = useRef<RoomPlaybackState | null>(playback);
   const noVideoTimerRef = useRef<number | null>(null);
   const compatSeekGraceUntilRef = useRef<number>(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -177,6 +179,8 @@ export function SyncedPlayer({
   const inFullscreen = isFullscreen || isPseudoFullscreen;
   const resolvedSubFontPx = subtitleFontPx ?? SUB_SIZE_PX[subtitleSize] ?? 18;
   const clampedSubOpacity = Math.max(0, Math.min(100, subtitleBgOpacity));
+
+  playbackRef.current = playback;
 
   useEffect(() => {
     autoplayBlockedRef.current = autoplayBlocked;
@@ -201,6 +205,12 @@ export function SyncedPlayer({
       (activeSource.needsCompat || compatMode || (activeIsDash && !dashSupportedForActive)),
   );
 
+  useEffect(() => {
+    if (activeSource?.isLive && compatBaseSec !== 0) {
+      setCompatBaseSec(0);
+    }
+  }, [activeSource?.isLive, compatBaseSec]);
+
   const updateCompatBase = useCallback((sec: number) => {
     const clean = Math.max(0, Math.round(sec * 100) / 100);
     compatSeekGraceUntilRef.current = Date.now() + 14_000;
@@ -211,6 +221,9 @@ export function SyncedPlayer({
   const activeUrl = useMemo(() => {
     if (!activeSource) return '';
     if (usingCompat && activeSource.compatUrl) {
+      if (activeSource.isLive) {
+        return `${activeSource.compatUrl}&live=1&dur=300${liveCompatSeq > 0 ? `&seq=${liveCompatSeq}` : ''}`;
+      }
       const cleanSs = compatBaseSec > 0 ? compatBaseSec.toFixed(2).replace(/\.?0+$/, '') : '';
       const base = cleanSs
         ? `${activeSource.compatUrl}&ss=${cleanSs}`
@@ -218,7 +231,7 @@ export function SyncedPlayer({
       return `${base}&dur=300`;
     }
     return useProxy ? activeSource.proxiedUrl : activeSource.url;
-  }, [activeSource, useProxy, usingCompat, compatBaseSec]);
+  }, [activeSource, useProxy, usingCompat, compatBaseSec, liveCompatSeq]);
 
   const displayDuration = useMemo(() => {
     const finiteDur = Number.isFinite(duration) && duration > 0 ? duration : 0;
@@ -240,6 +253,7 @@ export function SyncedPlayer({
     if (!attempt || typeof attempt.then !== 'function') return;
     attempt
       .then(() => {
+        autoplayBlockedRef.current = false;
         setAutoplayBlocked(false);
       })
       .catch((err: unknown) => {
@@ -254,17 +268,22 @@ export function SyncedPlayer({
             setAutoMutedNotice(true);
             video
               .play()
-              .then(() => setAutoplayBlocked(false))
+              .then(() => {
+                autoplayBlockedRef.current = false;
+                setAutoplayBlocked(false);
+              })
               .catch((inner: unknown) => {
                 const innerName =
                   inner && typeof inner === 'object' && 'name' in inner
                     ? String((inner as { name?: unknown }).name)
                     : '';
                 if (innerName === 'NotAllowedError') {
+                  autoplayBlockedRef.current = true;
                   setAutoplayBlocked(true);
                 }
               });
           } else {
+            autoplayBlockedRef.current = true;
             setAutoplayBlocked(true);
           }
         }
@@ -279,7 +298,11 @@ export function SyncedPlayer({
     setPlayerError('');
     setMirrorNotice('');
     setCompatMode(false);
-    const seed = playback ? Math.floor(computeExpectedTime(playback, getServerNowMs())) : 0;
+    setLiveCompatSeq(0);
+    const seed =
+      !activeSource?.isLive && playback
+        ? Math.floor(computeExpectedTime(playback, getServerNowMs()))
+        : 0;
     updateCompatBase(seed > 2 ? seed : 0);
     setDuration(0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -296,7 +319,7 @@ export function SyncedPlayer({
       setShowQualityMenu(false);
       if (targetSrc.needsCompat) {
         setCompatMode(true);
-        updateCompatBase(Math.max(displayTime, expected));
+        updateCompatBase(targetSrc.isLive ? 0 : Math.max(displayTime, expected));
       } else {
         setCompatMode(false);
         setCompatBaseSec(0);
@@ -308,6 +331,7 @@ export function SyncedPlayer({
         targetSrc.hasCookie || Boolean(targetSrc.referer) || Boolean(targetSrc.needsCompat)
           ? true
           : useProxy,
+        false,
       );
     },
     [sources, playback, getServerNowMs, displayTime, updateCompatBase, onAutoMirrorChange, useProxy],
@@ -327,7 +351,7 @@ export function SyncedPlayer({
       if (current?.compatUrl && !usingCompat && !failedAttemptsRef.current.has(`${activeSourceIndex}:c`)) {
         const expected = playback ? computeExpectedTime(playback, getServerNowMs(), current.durationSec) : currentTime;
         setPlayerError('');
-        updateCompatBase(Math.max(currentTime, expected));
+        updateCompatBase(current.isLive ? 0 : Math.max(currentTime, expected));
         setMirrorNotice('Switching to compatibility stream (H.264)…');
         setCompatMode(true);
         window.setTimeout(() => setMirrorNotice(''), 2800);
@@ -351,16 +375,17 @@ export function SyncedPlayer({
       );
 
       if (next) {
-        const expected = playback ? computeExpectedTime(playback, getServerNowMs(), sources[next.idx]?.durationSec) : displayTime;
+        const nextSource = sources[next.idx];
+        const expected = playback ? computeExpectedTime(playback, getServerNowMs(), nextSource?.durationSec) : displayTime;
         setPlayerError('');
         setCompatMode(next.compat);
-        updateCompatBase(next.compat ? Math.max(displayTime, expected) : 0);
+        updateCompatBase(next.compat && !nextSource?.isLive ? Math.max(displayTime, expected) : 0);
         setMirrorNotice(
           `Switching to Mirror ${next.idx + 1}${
             next.compat ? ' (H.264 compat)' : next.proxy ? ' (proxy)' : ''
           }…`,
         );
-        onAutoMirrorChange(next.idx, next.proxy);
+        onAutoMirrorChange(next.idx, next.proxy, true);
         window.setTimeout(() => setMirrorNotice(''), 2800);
         return;
       }
@@ -390,9 +415,12 @@ export function SyncedPlayer({
     }
 
     setPlayerError('');
+    autoplayBlockedRef.current = false;
     setAutoplayBlocked(false);
 
     if (!activeUrl || !activeSource) {
+      isBufferingRef.current = false;
+      setIsBuffering(false);
       video.removeAttribute('src');
       video.load();
       return;
@@ -401,6 +429,7 @@ export function SyncedPlayer({
     const lowerActive = activeUrl.toLowerCase();
     const isHls = !usingCompat && (activeSource.isHls || lowerActive.includes('.m3u8'));
     const isDash = !usingCompat && (activeIsDash || lowerActive.includes('.mpd'));
+    isBufferingRef.current = true;
     setIsBuffering(true);
 
     if (isHls && Hls.isSupported()) {
@@ -443,8 +472,9 @@ export function SyncedPlayer({
         tryFailoverMirror('This HLS stream mirror stopped responding.');
       });
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        isBufferingRef.current = false;
         setIsBuffering(false);
-        if (playback?.isPlaying) {
+        if (playbackRef.current?.isPlaying && !autoplayBlockedRef.current) {
           tryPlayVideo(video, true);
         }
       });
@@ -502,17 +532,33 @@ export function SyncedPlayer({
         }
       });
       player.on(MediaPlayer.events.STREAM_INITIALIZED, () => {
+        isBufferingRef.current = false;
         setIsBuffering(false);
-      });
-      player.on(MediaPlayer.events.PLAYBACK_NOT_ALLOWED, () => {
-        if (dashRef.current === player) {
+        if (
+          dashRef.current === player &&
+          playbackRef.current?.isPlaying &&
+          video.paused &&
+          !autoplayBlockedRef.current
+        ) {
           tryPlayVideo(video, true);
         }
       });
+      player.on(MediaPlayer.events.PLAYBACK_NOT_ALLOWED, () => {
+        if (dashRef.current !== player) return;
+        if (!video.muted) {
+          video.muted = true;
+          setMuted(true);
+          setAutoMutedNotice(true);
+          tryPlayVideo(video, false);
+        } else {
+          autoplayBlockedRef.current = true;
+          setAutoplayBlocked(true);
+        }
+      });
       if (!isLiveStream && seedSec > 1.5) {
-        player.initialize(video, activeUrl, Boolean(playback?.isPlaying), seedSec);
+        player.initialize(video, activeUrl, Boolean(playbackRef.current?.isPlaying), seedSec);
       } else {
-        player.initialize(video, activeUrl, Boolean(playback?.isPlaying));
+        player.initialize(video, activeUrl, Boolean(playbackRef.current?.isPlaying));
       }
     } else {
       video.src = activeUrl;
@@ -580,7 +626,11 @@ export function SyncedPlayer({
             : activeSource?.durationSec;
       const expected = computeExpectedTime(playback, getServerNowMs(), effectiveDur);
 
-      if (usingCompat) {
+      if (usingCompat && activeSource?.isLive) {
+        if (video.playbackRate !== 1) {
+          video.playbackRate = 1;
+        }
+      } else if (usingCompat) {
         // Seed compatBaseSec immediately when entering an in-progress room (>3s) so we never buffer 0:00 first
         if (compatBaseSec === 0 && expected >= 4) {
           updateCompatBase(expected);
@@ -633,7 +683,7 @@ export function SyncedPlayer({
       }
 
       if (playback.isPlaying && video.paused) {
-        if (!autoplayBlockedRef.current && video.readyState >= 2 && !isBufferingRef.current) {
+        if (!autoplayBlockedRef.current && video.readyState >= 2) {
           tryPlayVideo(video, true);
         }
       } else if (!playback.isPlaying && !video.paused) {
@@ -644,7 +694,7 @@ export function SyncedPlayer({
     syncNow();
     const timer = window.setInterval(syncNow, 750);
     return () => window.clearInterval(timer);
-  }, [playback, activeUrl, usingCompat, compatBaseSec, activeSource?.durationSec, isHost, getServerNowMs, tryPlayVideo, updateCompatBase]);
+  }, [playback, activeUrl, usingCompat, compatBaseSec, activeSource?.durationSec, activeSource?.isLive, isHost, getServerNowMs, tryPlayVideo, updateCompatBase]);
 
   // Host live timestamp heartbeat every 2.5s so joiners stay tightly locked around host's real position
   useEffect(() => {
@@ -1024,6 +1074,7 @@ export function SyncedPlayer({
     if (!isHost) {
       if (playback?.isPlaying) {
         if (video.paused) {
+          autoplayBlockedRef.current = false;
           setAutoplayBlocked(false);
           pokeControls(1000);
           if (!activeSource?.isLive) {
@@ -1048,6 +1099,7 @@ export function SyncedPlayer({
     }
 
     if (video.paused) {
+      autoplayBlockedRef.current = false;
       setAutoplayBlocked(false);
       pokeControls(1000);
       tryPlayVideo(video);
@@ -1235,7 +1287,10 @@ export function SyncedPlayer({
           setShowControls(true);
         }}
         onWaiting={(e) => {
-          if (!e.currentTarget.ended) setIsBuffering(true);
+          if (!e.currentTarget.ended) {
+            isBufferingRef.current = true;
+            setIsBuffering(true);
+          }
         }}
         onStalled={() => {
           if (hlsRef.current) {
@@ -1244,8 +1299,11 @@ export function SyncedPlayer({
         }}
         onPlaying={(e) => {
           setIsPlayingLocal(true);
+          isBufferingRef.current = false;
           setIsBuffering(false);
+          playerErrorRef.current = '';
           setPlayerError('');
+          autoplayBlockedRef.current = false;
           setAutoplayBlocked(false);
           initAudioBoost();
           scheduleNoVideoFallback(e.currentTarget);
@@ -1261,6 +1319,7 @@ export function SyncedPlayer({
           scheduleNoVideoFallback(e.currentTarget);
         }}
         onCanPlay={(e) => {
+          isBufferingRef.current = false;
           setIsBuffering(false);
           scheduleNoVideoFallback(e.currentTarget);
           if (playback?.isPlaying && e.currentTarget.paused && !autoplayBlockedRef.current) {
@@ -1311,6 +1370,12 @@ export function SyncedPlayer({
         }}
         onEnded={(e) => {
           if (usingCompat) {
+            if (activeSource?.isLive) {
+              setCompatBaseSec(0);
+              setCurrentTime(0);
+              setLiveCompatSeq((s) => s + 1);
+              return;
+            }
             const played = Math.max(1, e.currentTarget.currentTime || 300);
             const nextStart = compatBaseSec + played;
             const totalDur = displayDuration || 0;
@@ -1416,23 +1481,33 @@ export function SyncedPlayer({
             onClick={(e) => {
               e.stopPropagation();
               const video = videoRef.current;
+              autoplayBlockedRef.current = false;
               setAutoplayBlocked(false);
               const expected = playback
                 ? computeExpectedTime(playback, getServerNowMs(), displayDuration)
                 : displayTime;
-              if (usingCompat && playback && Math.abs(expected - displayTime) > 6) {
-                updateCompatBase(expected);
-              }
-              if (video) {
-                if (!usingCompat && playback && video.readyState >= 1 && Math.abs(expected - video.currentTime) > 1.2) {
+              if (!activeSource?.isLive) {
+                if (usingCompat && playback && Math.abs(expected - displayTime) > 6) {
+                  updateCompatBase(expected);
+                }
+                if (
+                  video &&
+                  !usingCompat &&
+                  playback &&
+                  video.readyState >= 1 &&
+                  Math.abs(expected - video.currentTime) > 1.2
+                ) {
                   try {
                     video.currentTime = expected;
                   } catch {
                     // ignore
                   }
                 }
+              }
+              if (video) {
                 video.muted = false;
                 setMuted(false);
+                setAutoMutedNotice(false);
                 tryPlayVideo(video, true);
                 scheduleControlsHide(900);
               }

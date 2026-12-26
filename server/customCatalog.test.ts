@@ -66,6 +66,8 @@ test('CustomCatalogStore requires valid category, persists items, scopes by cate
     const store = new CustomCatalogStore(filePath);
 
     assert.equal(isValidCustomCategory('aireels'), true);
+    assert.equal(isValidCustomCategory('porn'), true);
+    assert.equal(isValidCustomCategory('pornai'), true);
     assert.equal(isValidCustomCategory(''), false);
     assert.equal(isValidCustomCategory('unknown-cat'), false);
 

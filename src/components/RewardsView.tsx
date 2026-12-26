@@ -6,10 +6,12 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Cloud,
   Coins,
   Copy,
   Loader2,
   LogOut,
+  Megaphone,
   Play,
   Plus,
   QrCode,
@@ -17,11 +19,13 @@ import {
   Send,
   Settings2,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   Wallet,
   XCircle,
 } from 'lucide-react';
+import { DEFAULT_RELOAD_ANNOUNCEMENT } from '../lib/appControlDb';
 import {
   ADMIN_USERNAME,
   formatDurationShort,
@@ -113,6 +117,18 @@ interface RewardsViewProps {
   onUpdateConfig: (patch: Partial<RewardsConfig>) => Promise<{ ok: boolean; error?: string }>;
   onMarkManualPaid: (id: string, refCode: string) => Promise<{ ok: boolean; error?: string }>;
   onRejectWithdrawal: (id: string, reason: string) => Promise<{ ok: boolean; error?: string }>;
+  isGoogleAdmin: boolean;
+  googleEmail?: string | null;
+  onConnectGoogleAdmin: () => Promise<void>;
+  onBroadcastForceRefresh: (input: {
+    message: string;
+    delaySec: number;
+  }) => Promise<{
+    ok: boolean;
+    notifiedWs?: number;
+    syncedFirestore?: boolean;
+    error?: string;
+  }>;
 }
 
 function StatusBadge({ status }: { status: WithdrawalStatus }) {
@@ -162,6 +178,10 @@ export function RewardsView({
   onUpdateConfig,
   onMarkManualPaid,
   onRejectWithdrawal,
+  isGoogleAdmin,
+  googleEmail,
+  onConnectGoogleAdmin,
+  onBroadcastForceRefresh,
 }: RewardsViewProps) {
   const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
   const [username, setUsername] = useState('');
@@ -200,6 +220,12 @@ export function RewardsView({
   const [capPhpDraft, setCapPhpDraft] = useState(String(Math.round(config.dailyEarnCapCentavos / 100)));
   const [noticeDraft, setNoticeDraft] = useState(config.fundingNotice);
   const [configSaving, setConfigSaving] = useState(false);
+
+  const [reloadMsgDraft, setReloadMsgDraft] = useState(DEFAULT_RELOAD_ANNOUNCEMENT);
+  const [reloadDelaySec, setReloadDelaySec] = useState<0 | 5>(5);
+  const [reloadSending, setReloadSending] = useState(false);
+  const [reloadStatusMsg, setReloadStatusMsg] = useState('');
+  const [googleConnecting, setGoogleConnecting] = useState(false);
 
   useEffect(() => {
     setRecvNumberDraft(gcashReceive.gcashNumber);
@@ -565,11 +591,11 @@ export function RewardsView({
             </button>
 
             <p className="rounded-xl border border-[#22D3EE]/20 bg-[#090C18] px-3 py-2 text-[11px] leading-relaxed text-[#94A3B8]">
-              {!adminRegistered ? (
+              {isGoogleAdmin && !adminRegistered ? (
                 <>
-                  Operator setup: Register username{' '}
+                  Owner verified ({googleEmail}): Register{' '}
                   <strong className="font-mono text-[#67E8F9]">{ADMIN_USERNAME}</strong> with your
-                  password to unlock the Admin Panel.
+                  password to activate the Admin Panel.
                 </>
               ) : (
                 <>
@@ -870,8 +896,160 @@ export function RewardsView({
               className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#2A2A3E] bg-[#141422] px-3 text-xs text-[#E4E4E7] hover:border-[#22D3EE]/40 hover:bg-[#1E1E32]"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              Refresh
+              Refresh Data
             </button>
+          </div>
+
+          {/* Broadcast Update Popup + Force Refresh All (ais-pre & Rooms) */}
+          <div className="rounded-xl bg-gradient-to-br from-[#22D3EE]/45 via-[#A855F7]/45 to-[#EC4899]/45 p-[1px]">
+            <div className="space-y-3 rounded-[11px] bg-[#0B0D18]/95 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#22D3EE]/40 bg-[#06B6D4]/15 text-[#67E8F9]">
+                    <Megaphone className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs font-bold text-white">
+                      Force Refresh Viewers (ais-pre &amp; Live Rooms)
+                    </h3>
+                    <p className="text-[11px] text-[#94A3B8]">
+                      Magpapa-popup muna ng announcement sa lahat ng nag-join bago mag-auto reload (your admin session stays signed in).
+                    </p>
+                  </div>
+                </div>
+                {isGoogleAdmin ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#10B981]/40 bg-[#10B981]/15 px-2.5 py-1 text-[11px] font-semibold text-[#6EE7B7]">
+                    <Cloud className="h-3.5 w-3.5" />
+                    ais-pre Sync Ready ({googleEmail})
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={googleConnecting}
+                    onClick={async () => {
+                      setGoogleConnecting(true);
+                      try {
+                        await onConnectGoogleAdmin();
+                      } finally {
+                        setGoogleConnecting(false);
+                      }
+                    }}
+                    className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-2.5 text-[11px] font-semibold text-[#FCD34D] hover:bg-[#F59E0B]/25 disabled:opacity-60"
+                  >
+                    {googleConnecting ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Cloud className="h-3 w-3" />
+                    )}
+                    Connect Google (kiroshiko70) for ais-pre
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  {
+                    label: 'Fixes & Better Experience',
+                    text: 'May bagong update at fixes para mas smooth at better experience ang panonood. Magre-reload ang app saglit.',
+                  },
+                  {
+                    label: 'New Movies & Links',
+                    text: 'May bagong dagdag na movies at live links! Magre-reload ang app para ma-load ang latest catalog.',
+                  },
+                  {
+                    label: 'Live TV / Room Fix',
+                    text: 'Na-update at na-fix ang Live TV at room sync. Magre-reload ang app para makuha ang latest version.',
+                  },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setReloadMsgDraft(preset.text)}
+                    className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-[#CBD5E1] transition-colors hover:border-[#22D3EE]/40 hover:bg-white/10 hover:text-white"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <textarea
+                rows={2}
+                maxLength={280}
+                value={reloadMsgDraft}
+                onChange={(e) => setReloadMsgDraft(e.target.value)}
+                placeholder="Type update announcement for joined viewers..."
+                className="w-full rounded-lg border border-[#2A2A3E] bg-[#090912] px-3 py-2 text-xs text-white placeholder-[#64748B] focus:border-[#22D3EE] focus:outline-none"
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setReloadDelaySec(5)}
+                    className={`min-h-[34px] rounded-lg border px-2.5 text-[11px] font-semibold transition-colors ${
+                      reloadDelaySec === 5
+                        ? 'border-[#22D3EE]/60 bg-[#06B6D4]/20 text-[#67E8F9]'
+                        : 'border-[#2A2A3E] bg-[#141422] text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    Popup Announce (5s) + Reload
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReloadDelaySec(0)}
+                    className={`min-h-[34px] rounded-lg border px-2.5 text-[11px] font-semibold transition-colors ${
+                      reloadDelaySec === 0
+                        ? 'border-[#EC4899]/60 bg-[#EC4899]/20 text-[#F9A8D4]'
+                        : 'border-[#2A2A3E] bg-[#141422] text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    Instant Force Reload
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={reloadSending}
+                  onClick={async () => {
+                    setReloadSending(true);
+                    setReloadStatusMsg('');
+                    try {
+                      const res = await onBroadcastForceRefresh({
+                        message: reloadMsgDraft,
+                        delaySec: reloadDelaySec,
+                      });
+                      if (!res.ok) {
+                        setReloadStatusMsg(res.error || 'Could not trigger force refresh.');
+                      } else {
+                        const parts: string[] = [
+                          `Live rooms notified: ${res.notifiedWs ?? 0}`,
+                          res.syncedFirestore
+                            ? 'ais-pre cloud sync pushed!'
+                            : 'connect Google (kiroshiko70) if pushing from ais-dev to ais-pre',
+                        ];
+                        setReloadStatusMsg(`Update broadcast sent (${parts.join(' · ')}).`);
+                      }
+                    } finally {
+                      setReloadSending(false);
+                    }
+                  }}
+                  className="inline-flex min-h-[38px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#06B6D4] via-[#A855F7] to-[#EC4899] px-4 text-xs font-bold text-white shadow-[0_0_20px_rgba(34,211,238,0.35),0_0_14px_rgba(236,72,153,0.3)] transition-all hover:brightness-110 active:scale-[0.98] disabled:opacity-60"
+                >
+                  {reloadSending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  Announce &amp; Force Refresh All
+                </button>
+              </div>
+
+              {reloadStatusMsg && (
+                <p className="rounded-lg border border-[#22D3EE]/35 bg-[#06B6D4]/10 px-3 py-2 text-[11px] text-[#A5F3FC]">
+                  {reloadStatusMsg}
+                </p>
+              )}
+            </div>
           </div>
 
           {!hasPublicGcash && (

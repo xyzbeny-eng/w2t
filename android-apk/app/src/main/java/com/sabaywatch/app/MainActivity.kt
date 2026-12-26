@@ -34,6 +34,8 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -402,6 +404,28 @@ class MainActivity : AppCompatActivity() {
             host == "accounts.google.com"
     }
 
+    private fun openAuthOverlay(uri: Uri) {
+        try {
+            val sheetHeightPx = (resources.displayMetrics.heightPixels * 0.78f).toInt().coerceAtLeast(dp(420))
+            val colorScheme = CustomTabColorSchemeParams.Builder()
+                .setToolbarColor(Color.parseColor("#0D0D14"))
+                .setNavigationBarColor(Color.parseColor("#0D0D14"))
+                .build()
+            val customTabsIntent = CustomTabsIntent.Builder()
+                .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+                .setDefaultColorSchemeParams(colorScheme)
+                .setInitialActivityHeightPx(sheetHeightPx, CustomTabsIntent.ACTIVITY_HEIGHT_ADJUSTABLE)
+                .setUrlBarHidingEnabled(true)
+                .setShowTitle(false)
+                .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+                .build()
+            // Launch inside the current activity task so it renders as an overlay sheet and closes automatically on sabaywatch://auth return
+            customTabsIntent.launchUrl(this@MainActivity, uri)
+        } catch (_: Exception) {
+            openExternal(uri)
+        }
+    }
+
     private fun openExternal(uri: Uri) {
         try {
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
@@ -544,7 +568,7 @@ class MainActivity : AppCompatActivity() {
                     .appendQueryParameter("app_auth", "1")
                     .appendQueryParameter("app_nonce", nonce)
                     .build()
-                openExternal(authUri)
+                openAuthOverlay(authUri)
             }
         }
 

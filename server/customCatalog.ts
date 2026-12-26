@@ -2,14 +2,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { MediaItem } from '../src/shared/types';
-import { isBilibiliVideoUrl, isFacebookVideoUrl } from '../src/shared/videoLinks';
+import { isBilibiliVideoUrl, isFacebookVideoUrl, isPornhubVideoUrl } from '../src/shared/videoLinks';
 import { resolveBilibiliVideo } from './bilibili';
 import { decodeHtmlEntities, resolveFacebookVideo } from './facebook';
+import { resolvePornhubVideo } from './pornhub';
 import { validateExternalUrlSyntax } from './security';
 
 export const CUSTOM_CATALOG_CATEGORIES = [
   'trending',
   'aireels',
+  'porn',
+  'pornai',
   'movie',
   'tv',
   'kdrama',
@@ -238,6 +241,27 @@ export async function resolveCustomLinkMetadata(
     }
   }
 
+  if (isPornhubVideoUrl(normalizedUrl)) {
+    try {
+      const ph = await resolvePornhubVideo(normalizedUrl);
+      const validBanner = ph.poster && validateExternalUrlSyntax(ph.poster) ? ph.poster : '';
+      return {
+        title: cleanText(ph.title, MAX_TITLE_LEN),
+        bannerUrl: validBanner,
+        poster: toProxiedPosterUrl(validBanner),
+        isFacebook: false,
+      };
+    } catch (err) {
+      return {
+        title: '',
+        bannerUrl: '',
+        poster: '',
+        isFacebook: false,
+        warning: err instanceof Error ? err.message : 'Could not inspect this video link.',
+      };
+    }
+  }
+
   try {
     const { response, finalUrl } = await safeFetch(normalizedUrl, PREVIEW_HEADERS, 6500, 4);
     if (!response.ok) {
@@ -332,6 +356,7 @@ function sanitizeStoredRecord(raw: unknown): StoredCustomRecord | null {
 function deriveFallbackTitle(videoUrl: string): string {
   if (isFacebookVideoUrl(videoUrl)) return 'Facebook Video';
   if (isBilibiliVideoUrl(videoUrl)) return 'Bilibili Video';
+  if (isPornhubVideoUrl(videoUrl)) return 'Direct Video';
   try {
     const parsed = new URL(videoUrl);
     const tail = parsed.pathname.split('/').filter(Boolean).pop() || '';
@@ -477,7 +502,9 @@ export class CustomCatalogStore {
           ? 'Facebook'
           : isBilibiliVideoUrl(videoUrl)
             ? 'Bilibili'
-            : 'Direct Link',
+            : isPornhubVideoUrl(videoUrl)
+              ? 'Direct Link'
+              : 'Direct Link',
         addedByName,
         createdAtMs: nowMs,
       };

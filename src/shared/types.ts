@@ -200,6 +200,15 @@ export interface MemberChangeEvent {
   hostName?: string;
 }
 
+export interface AppReloadAnnouncement {
+  reloadId: string;
+  message: string;
+  delaySec: number;
+  senderMemberId?: string;
+  announcedBy: string;
+  issuedAtMs: number;
+}
+
 export type ServerWsEvent =
   | { type: 'room:state'; room: RoomSnapshot; serverTimeMs: number }
   | { type: 'room:settings:updated'; settings: RoomSettings; actorName: string }
@@ -213,6 +222,7 @@ export type ServerWsEvent =
   | { type: 'world:state'; onlineUsers: OnlineUser[]; liveRooms: LiveRoomSummary[]; messages: ChatMessage[]; serverTimeMs: number }
   | { type: 'world:presence'; onlineUsers: OnlineUser[]; liveRooms: LiveRoomSummary[]; serverTimeMs: number }
   | { type: 'world:chat:message'; message: ChatMessage }
+  | { type: 'app:reload'; reload: AppReloadAnnouncement }
   | { type: 'error'; message: string; code?: 'ROOM_FULL' };
 
 export interface SampleMediaPreset {

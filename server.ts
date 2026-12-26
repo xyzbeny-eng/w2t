@@ -1,4 +1,5 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
@@ -10,6 +11,7 @@ import { MovieBoxService } from './server/moviebox';
 import { isLiveTvId, LiveTvService } from './server/livetv';
 import { RoomManager, WorldChatManager } from './server/rooms';
 import { RewardsStore } from './server/rewards';
+import { isAdminUsername } from './src/shared/rewards';
 import {
   CUSTOM_ITEM_ID_RE,
   CustomCatalogStore,
@@ -17,6 +19,7 @@ import {
   resolveCustomLinkMetadata,
 } from './server/customCatalog';
 import { resolveFacebookVideo, type ResolvedFacebookVideo } from './server/facebook';
+import { resolvePornhubVideo, type ResolvedPornhubVideo } from './server/pornhub';
 import {
   buildBilibiliMpdXml,
   fetchBilibiliPlayurl,
@@ -34,8 +37,8 @@ import {
 } from './server/security';
 import { srtToVtt } from './src/shared/subtitles';
 import { normalizeRoomCode } from './src/shared/sync';
-import { isBilibiliVideoUrl, isFacebookVideoUrl } from './src/shared/videoLinks';
-import type { ChatMessage, ClientWsEvent, ServerWsEvent } from './src/shared/types';
+import { isBilibiliVideoUrl, isFacebookVideoUrl, isPornhubVideoUrl } from './src/shared/videoLinks';
+import type { AppReloadAnnouncement, ChatMessage, ClientWsEvent, ServerWsEvent } from './src/shared/types';
 
 dotenv.config();
 
@@ -53,6 +56,45 @@ const roomManager = new RoomManager();
 const worldChat = new WorldChatManager();
 const rewardsStore = new RewardsStore();
 const customCatalog = new CustomCatalogStore();
+
+const FIREBASE_OWNER_EMAIL = 'kiroshiko70@gmail.com';
+const firebaseWebApiKey = (() => {
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { apiKey?: string };
+    return typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+  } catch {
+    return '';
+  }
+})();
+
+async function verifyFirebaseOwnerIdToken(idToken: string): Promise<boolean> {
+  const cleanToken = String(idToken || '').trim();
+  const apiKey = (process.env.FIREBASE_WEB_API_KEY || firebaseWebApiKey).trim();
+  if (!cleanToken || !apiKey) return false;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: cleanToken }),
+      },
+    );
+    if (!resp.ok) return false;
+    const json = (await resp.json()) as {
+      users?: Array<{ email?: string; emailVerified?: boolean }>;
+    };
+    const account = Array.isArray(json.users) ? json.users[0] : undefined;
+    return Boolean(
+      account &&
+        account.emailVerified === true &&
+        String(account.email || '').trim().toLowerCase() === FIREBASE_OWNER_EMAIL,
+    );
+  } catch {
+    return false;
+  }
+}
 
 function extractBearerToken(req: Request): string | undefined {
   const header = req.headers.authorization;
@@ -127,9 +169,23 @@ app.get('/api/catalog/feed', async (req: Request, res: Response) => {
       'romance',
       'top',
       'aireels',
+      'porn',
+      'pornai',
       'all',
     ];
     const safeCat = allowed.includes(category) ? category : 'trending';
+    if (safeCat === 'porn' || safeCat === 'pornai') {
+      const customItems = page === 1 ? customCatalog.list(safeCat) : [];
+      res.json({
+        ok: true,
+        items: customItems,
+        hasMore: false,
+        page,
+        category: safeCat,
+        host: 'custom',
+      });
+      return;
+    }
     if (safeCat === 'livetv') {
       const liveTvItems = page === 1 ? await liveTv.getPhChannels() : [];
       const customItems = page === 1 ? customCatalog.list('livetv') : [];
@@ -333,7 +389,7 @@ app.get('/api/catalog/search', async (req: Request, res: Response) => {
       return;
     }
 
-    if (!q) {
+    if (!q && rawTypeStr !== 'hentai' && rawTypeStr !== 'porn') {
       res.json({
         ok: true,
         items: [],
@@ -344,11 +400,14 @@ app.get('/api/catalog/search', async (req: Request, res: Response) => {
       return;
     }
     const page = Math.min(50, Math.max(1, Number(req.query.page) || 1));
+    const adultFilter =
+      rawTypeStr === 'hentai' ? 'hentai' : rawTypeStr === 'porn' ? 'porn' : 'all';
     const rawType = Number(rawTypeStr || 0);
-    const subjectType = rawType === 1 || rawType === 2 || rawType === 7 ? rawType : 0;
+    const subjectType =
+      adultFilter !== 'all' ? 0 : rawType === 1 || rawType === 2 || rawType === 7 ? rawType : 0;
     const [data, liveMatches] = await Promise.all([
-      moviebox.search(q, page, subjectType),
-      page === 1 && (subjectType === 0 || subjectType === 2)
+      moviebox.search(q, page, subjectType, adultFilter),
+      adultFilter === 'all' && page === 1 && (subjectType === 0 || subjectType === 2)
         ? liveTv.searchPhChannels(q).catch(() => [])
         : Promise.resolve([]),
     ]);
@@ -526,6 +585,30 @@ app.post('/api/rewards/auth/register', async (req: Request, res: Response) => {
   try {
     const username = String(req.body?.username || '');
     const password = String(req.body?.password || '');
+
+    if (isAdminUsername(username)) {
+      if (rewardsStore.isAdminRegistered()) {
+        res.status(400).json({ ok: false, error: 'That username is unavailable.' });
+        return;
+      }
+      const setupSecret = (process.env.ADMIN_SETUP_SECRET || '').trim();
+      const providedSecret =
+        typeof req.body?.adminSecret === 'string' ? req.body.adminSecret.trim() : '';
+      const firebaseIdToken =
+        typeof req.body?.firebaseIdToken === 'string' ? req.body.firebaseIdToken.trim() : '';
+      const secretOk = Boolean(setupSecret && providedSecret && providedSecret === setupSecret);
+      const googleOwnerOk = firebaseIdToken
+        ? await verifyFirebaseOwnerIdToken(firebaseIdToken)
+        : false;
+      if (!secretOk && !googleOwnerOk) {
+        res.status(403).json({
+          ok: false,
+          error: 'That username is reserved and cannot be registered publicly.',
+        });
+        return;
+      }
+    }
+
     const result = await rewardsStore.registerUser(username, password);
     res.status(201).json({ ok: true, ...result });
   } catch (err) {
@@ -750,6 +833,36 @@ app.post('/api/rewards/admin/withdrawals/:id/reject', async (req: Request, res: 
   }
 });
 
+app.post('/api/rewards/admin/force-refresh', (req: Request, res: Response) => {
+  if (!requireKiroAdmin(req, res)) return;
+  const rawReloadId = typeof req.body?.reloadId === 'string' ? req.body.reloadId.trim() : '';
+  const reloadId = /^reload-[a-zA-Z0-9_-]{4,56}$/.test(rawReloadId)
+    ? rawReloadId
+    : `reload-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  const rawMessage = typeof req.body?.message === 'string' ? req.body.message.replace(/\s+/g, ' ').trim() : '';
+  const message =
+    rawMessage.slice(0, 280) ||
+    'May bagong update at fixes para mas smooth at better experience ang panonood. Magre-reload ang app saglit.';
+  const rawDelay = Number(req.body?.delaySec);
+  const delaySec = Number.isFinite(rawDelay) ? Math.max(0, Math.min(15, Math.round(rawDelay))) : 5;
+  const senderMemberId =
+    typeof req.body?.senderMemberId === 'string'
+      ? req.body.senderMemberId.trim().slice(0, 64)
+      : undefined;
+
+  const reload: AppReloadAnnouncement = {
+    reloadId,
+    message,
+    delaySec,
+    senderMemberId: senderMemberId || undefined,
+    announcedBy: 'kiro',
+    issuedAtMs: Date.now(),
+  };
+
+  const notifiedClients = broadcastAppReload(reload);
+  res.json({ ok: true, reload, notifiedClients });
+});
+
 const POSTER_CACHE_MAX = 250;
 const POSTER_CACHE_TTL_MS = 15 * 60_000;
 const posterCache = new Map<string, { buf: Buffer; contentType: string; expiresAt: number }>();
@@ -879,6 +992,7 @@ app.get('/api/sub-proxy', async (req: Request, res: Response) => {
 
 const VIDEO_RESOLVE_CACHE_TTL_MS = 5 * 60_000;
 const fbResolveCache = new Map<string, { data: ResolvedFacebookVideo; expiresAt: number }>();
+const phResolveCache = new Map<string, { data: ResolvedPornhubVideo; expiresAt: number }>();
 const biliResolveCache = new Map<string, { data: ResolvedBilibiliVideo; expiresAt: number }>();
 const biliPlayurlCache = new Map<string, { data: BilibiliPlayurlPayload; expiresAt: number }>();
 
@@ -913,12 +1027,13 @@ app.get('/api/video/resolve', async (req: Request, res: Response) => {
   const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
   const isFb = isFacebookVideoUrl(rawUrl);
   const isBili = !isFb && isBilibiliVideoUrl(rawUrl);
+  const isPh = !isFb && !isBili && isPornhubVideoUrl(rawUrl);
 
-  if (!isFb && !isBili) {
+  if (!isFb && !isBili && !isPh) {
     res.status(400).json({
       ok: false,
       error:
-        'Unsupported link. Paste a direct .mp4/.m3u8 URL, a public Facebook link, or a Bilibili (bili.im / bilibili.tv) link.',
+        'Unsupported link. Paste a direct .mp4/.m3u8 URL, a public Facebook link, a Bilibili (bili.im / bilibili.tv) link, or a Pornhub link.',
     });
     return;
   }
@@ -943,6 +1058,30 @@ app.get('/api/video/resolve', async (req: Request, res: Response) => {
       res.json({ ok: true, ...resolved, cached: false });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not resolve Facebook video.';
+      res.status(502).json({ ok: false, error: msg });
+    }
+    return;
+  }
+
+  if (isPh) {
+    const cached = phResolveCache.get(rawUrl);
+    if (cached && cached.expiresAt > now) {
+      res.json({ ok: true, ...cached.data, cached: true });
+      return;
+    }
+
+    try {
+      const resolved = await resolvePornhubVideo(rawUrl);
+      if (phResolveCache.size > 100) {
+        for (const [k, v] of phResolveCache) {
+          if (v.expiresAt <= now) phResolveCache.delete(k);
+        }
+        if (phResolveCache.size > 100) phResolveCache.clear();
+      }
+      phResolveCache.set(rawUrl, { data: resolved, expiresAt: now + VIDEO_RESOLVE_CACHE_TTL_MS });
+      res.json({ ok: true, ...resolved, cached: false });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not resolve Pornhub video.';
       res.status(502).json({ ok: false, error: msg });
     }
     return;
@@ -1310,7 +1449,8 @@ app.get('/api/play-compat', async (req: Request, res: Response) => {
   const rawUrl = String(req.query.u || '');
   const cookieHeader = typeof req.query.c === 'string' ? req.query.c.slice(0, 2048) : '';
   const refererHeader = typeof req.query.r === 'string' ? req.query.r.slice(0, 512) : '';
-  const rawStart = Number(req.query.ss) || 0;
+  const isLive = req.query.live === '1';
+  const rawStart = isLive ? 0 : Number(req.query.ss) || 0;
   const startSec = Number.isFinite(rawStart)
     ? Math.max(0, Math.min(8 * 3600, Math.round(rawStart * 100) / 100))
     : 0;
@@ -1529,6 +1669,30 @@ function broadcastWorldChat(message: ChatMessage): void {
   }
 }
 
+function broadcastAppReload(reload: AppReloadAnnouncement): number {
+  const serialized = JSON.stringify({
+    type: 'app:reload',
+    reload,
+  } satisfies ServerWsEvent);
+  const targets = new Set<WebSocket>();
+  for (const peer of worldSockets) {
+    if (peer.ws.readyState === WebSocket.OPEN) {
+      targets.add(peer.ws);
+    }
+  }
+  for (const peers of roomSockets.values()) {
+    for (const peer of peers) {
+      if (peer.ws.readyState === WebSocket.OPEN) {
+        targets.add(peer.ws);
+      }
+    }
+  }
+  for (const ws of targets) {
+    ws.send(serialized);
+  }
+  return targets.size;
+}
+
 function disconnectTimerKey(roomCode: string, memberId: string): string {
   return `${roomCode}:${memberId}`;
 }
@@ -1692,6 +1856,9 @@ wss.on('connection', (ws) => {
       if (meta.roomCode && meta.roomCode !== code) {
         const oldSet = roomSockets.get(meta.roomCode);
         oldSet?.delete(meta);
+        if (oldSet && oldSet.size === 0) {
+          roomSockets.delete(meta.roomCode);
+        }
         finalizeMemberRemoval(meta.roomCode, meta.memberId, nowMs);
       }
 
@@ -1914,7 +2081,13 @@ wss.on('connection', (ws) => {
         return;
       }
       case 'media:mirror': {
-        const updated = roomManager.updateMirror(meta.roomCode, event.sourceIndex, event.useProxy, nowMs);
+        const updated = roomManager.updateMirror(
+          meta.roomCode,
+          event.sourceIndex,
+          event.useProxy,
+          nowMs,
+          meta.memberId,
+        );
         if (updated) {
           const snapshot = roomManager.getRoomSnapshot(meta.roomCode, nowMs);
           if (snapshot) {

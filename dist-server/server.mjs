@@ -1,5 +1,6 @@
 // server.ts
 import http from "node:http";
+import crypto5 from "node:crypto";
 import path3 from "node:path";
 import fs3 from "node:fs";
 import { Readable } from "node:stream";
@@ -10,6 +11,90 @@ import { WebSocketServer, WebSocket } from "ws";
 
 // server/moviebox.ts
 import crypto from "node:crypto";
+
+// src/shared/searchFilter.ts
+var ANIMATED_GENRE_RE = /\b(anime|animation|hentai|ecchi|cartoon)\b/i;
+var ANIMATED_TITLE_RE = /\b(hentai|ecchi|doujin|the\s+animation)\b/i;
+var ADULT_GENRE_RE = /(?:\b18\+|\b(?:adult|aiadult|erotic|porn|xxx|jav|nsfw)\b)/i;
+var HENTAI_SIGNAL_RE = /\b(hentai|ecchi|doujin|ahegao|oppai|waifu|imouto|tsurezure|harem|overflow|the\s+animation|succubus|shishunki|futanari)\b/i;
+var PORN_TITLE_RE = /\b(porn|pornhub|xvideos|xnxx|brazzers|bangbros|blacked|naughty\s*america|onlyfans|inkaporn|jav|xxx|nsfw|creampie|creampied|cumshot|cumming|cumms|cum|blowjob|handjob|pegging|amateur|stepsis|stepsister|stepmom|stepmother|stepbro|pawg|anal|pussy|cock|dick|tits|milf|orgasm|slut|whore|gangbang|threesome|deepthroat|fucked|fucking)\b/i;
+var NON_ADULT_MAINSTREAM_GENRE_RE = /\b(comedy|drama|documentary|mystery|horror|thriller|sci-fi|action|adventure|family|crime|war|history|sport|music|western|biography)\b/i;
+var HENTAI_QUERY_RE = /\b(hentai|ecchi|doujin|ahegao|oppai|futanari|yaoi|yuri)\b/i;
+var PORN_QUERY_RE = /\b(porn|pornhub|xvideos|xnxx|brazzers|bangbros|onlyfans|inkaporn|jav|xxx|nsfw|creampie|blowjob|handjob|pegging|amateur|pawg|milf|stepsis|stepsister|stepmom|stepbro|anal)\b/i;
+var ADULT_MIXED_QUERY_RE = /(?:\b18\+|\b(?:adult|sex|erotic|nude|uncensored|hot|waifu|harem|schoolgirl|teacher|maid|secretary|nurse)\b)/i;
+function detectSearchQueryIntent(query) {
+  const q = query.trim();
+  if (!q) return "general";
+  const hasHentai = HENTAI_QUERY_RE.test(q);
+  const hasPorn = PORN_QUERY_RE.test(q);
+  if (hasHentai && !hasPorn) return "hentai";
+  if (hasPorn && !hasHentai) return "porn";
+  if (hasHentai && hasPorn) return "mixed";
+  if (ADULT_MIXED_QUERY_RE.test(q)) return "mixed";
+  return "general";
+}
+function isAnimatedMedia(item) {
+  const genre = (item.genre || "").trim();
+  const title = (item.title || "").trim();
+  return ANIMATED_GENRE_RE.test(genre) || ANIMATED_TITLE_RE.test(title);
+}
+function classifySearchMedia(item, query = "", forcedMode) {
+  const genre = (item.genre || "").trim();
+  const title = (item.title || "").trim();
+  const desc = (item.description || "").trim();
+  const animated = isAnimatedMedia(item);
+  const hasAdultGenre = ADULT_GENRE_RE.test(genre);
+  const hasHentaiSignal = HENTAI_SIGNAL_RE.test(title) || HENTAI_SIGNAL_RE.test(genre) || HENTAI_SIGNAL_RE.test(desc);
+  const hasPornTitle = PORN_TITLE_RE.test(title) || PORN_TITLE_RE.test(desc);
+  const intent = detectSearchQueryIntent(query);
+  if (animated) {
+    if (forcedMode === "porn") {
+      return "general";
+    }
+    if (forcedMode === "hentai" || hasAdultGenre || hasHentaiSignal || intent === "hentai" || intent === "mixed" || intent === "porn") {
+      return "hentai";
+    }
+    return "general";
+  }
+  if (hasAdultGenre) {
+    return "porn";
+  }
+  if (hasPornTitle && !NON_ADULT_MAINSTREAM_GENRE_RE.test(genre)) {
+    return "porn";
+  }
+  if (forcedMode === "porn" && hasPornTitle && !/\b(comedy|documentary|mystery|horror|war|history)\b/i.test(genre)) {
+    return "porn";
+  }
+  return "general";
+}
+function filterSearchItemsForMode(items, query, adultFilter) {
+  if (adultFilter === "hentai") {
+    return items.filter((item) => classifySearchMedia(item, query, "hentai") === "hentai");
+  }
+  if (adultFilter === "porn") {
+    return items.filter((item) => classifySearchMedia(item, query, "porn") === "porn");
+  }
+  const intent = detectSearchQueryIntent(query);
+  if (intent === "hentai") {
+    const withoutPorn = items.filter((item) => classifySearchMedia(item, query) !== "porn");
+    const hentaiOnly = withoutPorn.filter((item) => {
+      if (classifySearchMedia(item, query) === "hentai") return true;
+      const text = `${item.title} ${item.genre || ""}`;
+      return HENTAI_QUERY_RE.test(text);
+    });
+    return hentaiOnly.length > 0 ? hentaiOnly : withoutPorn;
+  }
+  if (intent === "porn") {
+    const withoutHentai = items.filter((item) => classifySearchMedia(item, query) !== "hentai");
+    const pornOnly = withoutHentai.filter((item) => classifySearchMedia(item, query) === "porn");
+    if (pornOnly.length > 0) {
+      const rest = withoutHentai.filter((item) => classifySearchMedia(item, query) !== "porn");
+      return [...pornOnly, ...rest];
+    }
+    return withoutHentai;
+  }
+  return items;
+}
 
 // server/security.ts
 import dns from "node:dns/promises";
@@ -1317,14 +1402,15 @@ var MovieBoxService = class {
     const blocked = [];
     return !blocked.some((kw) => text.includes(kw));
   }
-  async search(query, page = 1, subjectType = 0) {
-    const q = query.trim();
+  async search(query, page = 1, subjectType = 0, adultFilter = "all") {
+    const rawQuery = query.trim();
+    const q = rawQuery || (adultFilter === "hentai" ? "hentai" : adultFilter === "porn" ? "porn" : "");
     if (!q) {
       return { items: [], host: new URL(this.getActiveHost()).hostname, hasMore: false, totalCount: 0 };
     }
     const safePage = Math.max(1, page);
     const normalizedQuery = q.toLowerCase();
-    if (normalizedQuery === "ai reels" || normalizedQuery === "ai reel" || normalizedQuery === "aireels") {
+    if (adultFilter === "all" && (normalizedQuery === "ai reels" || normalizedQuery === "ai reel" || normalizedQuery === "aireels")) {
       const feed = await this.getFeed("aireels", safePage);
       return {
         items: feed.items,
@@ -1333,7 +1419,7 @@ var MovieBoxService = class {
         totalCount: feed.items.length
       };
     }
-    const cacheKey = `search:${normalizedQuery}:${safePage}:${subjectType}`;
+    const cacheKey = `search:${normalizedQuery}:${safePage}:${subjectType}:${adultFilter}`;
     const hit = this.getCached(cacheKey);
     if (hit) return hit;
     await this.ensureGuestSession();
@@ -1362,6 +1448,26 @@ var MovieBoxService = class {
           data: { keyword: q, page: 1, perPage: 20, subjectType: 2 }
         })
       );
+      if (adultFilter === "hentai" && !HENTAI_QUERY_RE.test(q)) {
+        calls.push(
+          this.request("POST", "/wefeed-mobile-bff/subject-api/search", {
+            data: { keyword: `${q} hentai`, page: 1, perPage: 20, subjectType: 0 }
+          })
+        );
+      } else if (adultFilter === "porn") {
+        calls.push(
+          this.request("POST", "/wefeed-mobile-bff/subject-api/search", {
+            data: { keyword: q, page: 1, perPage: 20, subjectType: 7 }
+          })
+        );
+        if (!PORN_QUERY_RE.test(q)) {
+          calls.push(
+            this.request("POST", "/wefeed-mobile-bff/subject-api/search", {
+              data: { keyword: `${q} porn`, page: 1, perPage: 20, subjectType: 0 }
+            })
+          );
+        }
+      }
     }
     const settled = await Promise.allSettled(calls);
     const collected = [];
@@ -1392,11 +1498,13 @@ var MovieBoxService = class {
         }
       }
     }
-    const items = rankSearchResults(collected, q);
+    const ranked = rankSearchResults(collected, q);
+    const items = filterSearchItemsForMode(ranked, q, adultFilter);
     const hasMore = anyHasMore && items.length > 0 && baseUpstreamPage + 4 < 100;
+    const resolvedTotal = adultFilter === "all" ? totalCount || items.length : hasMore ? Math.max(items.length, totalCount) : items.length;
     return this.setCached(
       cacheKey,
-      { items, host: activeHost, hasMore, totalCount: totalCount || items.length },
+      { items, host: activeHost, hasMore, totalCount: resolvedTotal },
       2 * 6e4
     );
   }
@@ -3253,13 +3361,8 @@ var RoomManager = class {
     if (!room) return null;
     let safePos = Math.max(0, Number.isFinite(update.positionSec) ? update.positionSec : 0);
     const expected = computeExpectedTime(room.playback, nowMs);
-    if (actorId && room.hostId && actorId !== room.hostId && room.playback.version > 1) {
-      if (Boolean(update.isPlaying) && room.playback.isPlaying && safePos < 5 && expected > 5) {
-        return null;
-      }
-      if (safePos < 3 && expected > 5) {
-        safePos = expected;
-      }
+    if (actorId && room.hostId && actorId !== room.hostId) {
+      return null;
     }
     const safeRate = update.playbackRate && Number.isFinite(update.playbackRate) ? Math.min(2, Math.max(0.5, update.playbackRate)) : room.playback.playbackRate;
     room.playback = {
@@ -3294,18 +3397,22 @@ var RoomManager = class {
   seekPlayback(roomCode, positionSec, nowMs = Date.now(), actorId) {
     const room = this.rooms.get(roomCode);
     if (!room) return null;
-    const expected = computeExpectedTime(room.playback, nowMs);
-    const safeSeek = actorId && room.hostId && actorId !== room.hostId && positionSec < 2 && expected > 15 ? expected : positionSec;
+    if (actorId && room.hostId && actorId !== room.hostId) {
+      return null;
+    }
     return this.updatePlayback(
       roomCode,
-      { isPlaying: room.playback.isPlaying, positionSec: safeSeek, playbackRate: room.playback.playbackRate },
+      { isPlaying: room.playback.isPlaying, positionSec, playbackRate: room.playback.playbackRate },
       nowMs,
       actorId
     );
   }
-  changeMedia(roomCode, media, nowMs = Date.now()) {
+  changeMedia(roomCode, media, nowMs = Date.now(), actorId) {
     const room = this.rooms.get(roomCode);
     if (!room) return null;
+    if (actorId && room.hostId && actorId !== room.hostId) {
+      return null;
+    }
     room.media = {
       ...media,
       title: media.title.slice(0, 140),
@@ -3323,9 +3430,12 @@ var RoomManager = class {
     room.lastActivityMs = nowMs;
     return { media: room.media, playback: room.playback };
   }
-  updateMirror(roomCode, sourceIndex, useProxy, nowMs = Date.now()) {
+  updateMirror(roomCode, sourceIndex, useProxy, nowMs = Date.now(), actorId) {
     const room = this.rooms.get(roomCode);
     if (!room || !room.media) return null;
+    if (actorId && room.hostId && actorId !== room.hostId) {
+      return null;
+    }
     room.media = {
       ...room.media,
       sourceIndex: Math.max(0, sourceIndex),
@@ -4284,6 +4394,24 @@ var BILIBILI_HOSTNAMES = /* @__PURE__ */ new Set([
   "www.bilibili.tv",
   "m.bilibili.tv"
 ]);
+var PORNHUB_HOSTNAMES = /* @__PURE__ */ new Set([
+  "pornhub.com",
+  "www.pornhub.com",
+  "m.pornhub.com",
+  "rt.pornhub.com",
+  "cn.pornhub.com",
+  "jp.pornhub.com",
+  "de.pornhub.com",
+  "fr.pornhub.com",
+  "es.pornhub.com",
+  "pt.pornhub.com",
+  "it.pornhub.com",
+  "pl.pornhub.com",
+  "nl.pornhub.com",
+  "cz.pornhub.com",
+  "pornhubpremium.com",
+  "www.pornhubpremium.com"
+]);
 function isFacebookVideoUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return false;
   let parsed;
@@ -4309,6 +4437,20 @@ function isBilibiliVideoUrl(rawUrl) {
   const host = parsed.hostname.toLowerCase();
   if (!BILIBILI_HOSTNAMES.has(host)) return false;
   return parsed.pathname.length > 1 || parsed.searchParams.has("aid") || parsed.searchParams.has("ep_id");
+}
+function isPornhubVideoUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  const host = parsed.hostname.toLowerCase();
+  if (!PORNHUB_HOSTNAMES.has(host)) return false;
+  const path4 = parsed.pathname.toLowerCase();
+  return path4.includes("view_video.php") && parsed.searchParams.has("viewkey") || /^\/embed\/[a-z0-9]+/i.test(path4);
 }
 
 // server/bilibili.ts
@@ -4874,10 +5016,209 @@ async function resolveFacebookVideo(rawUrl, fetchImpl = fetch, timeoutMs = 15e3)
   throw new Error("Too many redirects from Facebook.");
 }
 
+// server/pornhub.ts
+var PH_BROWSER_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "en-US,en;q=0.9",
+  Cookie: "age_verified=1; accessAgeDisclaimerPH=1; platform=pc",
+  "Upgrade-Insecure-Requests": "1"
+};
+var MAX_HTML_BYTES2 = 4 * 1024 * 1024;
+var ALLOWED_PH_CDN_SUFFIXES = [".phncdn.com", ".pornhub.com", ".pornhubpremium.com"];
+function isAllowedPhCdnUrl(raw) {
+  const parsed = validateExternalUrlSyntax(raw);
+  if (!parsed || parsed.protocol !== "https:") return null;
+  const host = parsed.hostname.toLowerCase();
+  const ok = ALLOWED_PH_CDN_SUFFIXES.some((suffix) => host.endsWith(suffix));
+  return ok ? parsed : null;
+}
+function extractMetaProperty2(html, property) {
+  const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m1 = html.match(
+    new RegExp(`<meta[^>]+property=["']${escaped}["'][^>]+content=["']([^"']+)["']`, "i")
+  );
+  if (m1?.[1]) return decodeHtmlEntities(m1[1]).trim();
+  const m2 = html.match(
+    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+property=["']${escaped}["']`, "i")
+  );
+  if (m2?.[1]) return decodeHtmlEntities(m2[1]).trim();
+  return null;
+}
+function cleanPornhubTitle(rawTitle) {
+  if (!rawTitle) return "Direct Video";
+  const cleaned = decodeHtmlEntities(rawTitle).replace(/\s*-\s*Pornhub(?:\.com)?$/i, "").replace(/\s+/g, " ").trim();
+  return cleaned.slice(0, 140) || "Direct Video";
+}
+function extractJsonArrayAfterKey(html, key) {
+  const marker = `"${key}"`;
+  const keyIdx = html.indexOf(marker);
+  if (keyIdx === -1) return [];
+  const colonIdx = html.indexOf(":", keyIdx + marker.length);
+  if (colonIdx === -1) return [];
+  const start2 = html.indexOf("[", colonIdx);
+  if (start2 === -1) return [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start2; i < html.length; i++) {
+    const ch = html[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "[") {
+      depth++;
+    } else if (ch === "]") {
+      depth--;
+      if (depth === 0) {
+        try {
+          const parsed = JSON.parse(html.slice(start2, i + 1));
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      }
+    }
+  }
+  return [];
+}
+function buildPhStreamSource(id, qualityLabel, rawUrl, isHls) {
+  const safe = isAllowedPhCdnUrl(rawUrl);
+  if (!safe) return null;
+  const params = new URLSearchParams({
+    u: safe.toString(),
+    r: "https://www.pornhub.com/"
+  });
+  const proxiedUrl = `/api/media-proxy?${params.toString()}`;
+  return {
+    id,
+    label: `Direct \xB7 ${qualityLabel}`,
+    url: proxiedUrl,
+    proxiedUrl,
+    quality: qualityLabel,
+    codec: isHls ? "HLS" : "MP4",
+    isHls,
+    hasCookie: false,
+    referer: "https://www.pornhub.com/",
+    hostLabel: safe.hostname
+  };
+}
+function extractPornhubVideoFromHtml(html, fallbackUrl) {
+  const canonicalRaw = extractMetaProperty2(html, "og:url") || fallbackUrl;
+  const canonicalParsed = validateExternalUrlSyntax(canonicalRaw);
+  const canonicalUrl = canonicalParsed && isPornhubVideoUrl(canonicalParsed.toString()) ? canonicalParsed.toString() : fallbackUrl;
+  const rawTitle = extractMetaProperty2(html, "og:title") || html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || null;
+  const title = cleanPornhubTitle(rawTitle);
+  const posterRaw = extractMetaProperty2(html, "og:image") || extractMetaProperty2(html, "twitter:image") || "";
+  const posterSafe = posterRaw ? validateExternalUrlSyntax(posterRaw) : null;
+  const poster = posterSafe ? posterSafe.toString() : "";
+  const defs = extractJsonArrayAfterKey(html, "mediaDefinitions");
+  const candidates = [];
+  const seenUrls = /* @__PURE__ */ new Set();
+  for (const def of defs) {
+    if (!def || typeof def !== "object") continue;
+    const rawUrl = typeof def.videoUrl === "string" ? def.videoUrl.trim() : "";
+    if (!rawUrl || seenUrls.has(rawUrl)) continue;
+    const fmt = String(def.format || "").toLowerCase();
+    const isHls = fmt === "hls" || rawUrl.toLowerCase().includes(".m3u8");
+    if (!isHls && fmt !== "mp4") continue;
+    if (rawUrl.includes("/video/get_media")) continue;
+    const rawQ = typeof def.quality === "string" || typeof def.quality === "number" ? String(def.quality).trim() : def.height ? String(def.height) : "";
+    const numQ = parseInt(rawQ, 10) || Number(def.height) || 0;
+    const qualityLabel = numQ > 0 ? `${numQ}p` : "Auto";
+    const src = buildPhStreamSource(
+      `ph-${qualityLabel}-${candidates.length + 1}`,
+      qualityLabel,
+      rawUrl,
+      isHls
+    );
+    if (!src) continue;
+    seenUrls.add(rawUrl);
+    const score = (isHls ? 1e4 : 0) + numQ;
+    candidates.push({ score, source: src });
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  return {
+    provider: "pornhub",
+    title,
+    poster,
+    canonicalUrl,
+    sources: candidates.map((c) => c.source)
+  };
+}
+async function resolvePornhubVideo(rawUrl) {
+  if (!isPornhubVideoUrl(rawUrl)) {
+    throw new Error("Please paste a valid video link.");
+  }
+  const safeTarget = await assertSafeExternalUrl(rawUrl);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12e3);
+  let html = "";
+  let finalUrl = safeTarget.toString();
+  try {
+    const res = await fetch(safeTarget.toString(), {
+      method: "GET",
+      headers: PH_BROWSER_HEADERS,
+      redirect: "follow",
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      throw new Error(`Upstream returned HTTP ${res.status} for this video link.`);
+    }
+    finalUrl = res.url || finalUrl;
+    await assertSafeExternalUrl(finalUrl);
+    const reader = res.body?.getReader();
+    if (reader) {
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > MAX_HTML_BYTES2) {
+          chunks.push(value.subarray(0, value.byteLength - (total - MAX_HTML_BYTES2)));
+          await reader.cancel().catch(() => {
+          });
+          break;
+        }
+        chunks.push(value);
+      }
+      const merged = new Uint8Array(Math.min(total, MAX_HTML_BYTES2));
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      html = new TextDecoder("utf-8", { fatal: false }).decode(merged);
+    } else {
+      html = (await res.text()).slice(0, MAX_HTML_BYTES2);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  const resolved = extractPornhubVideoFromHtml(html, finalUrl);
+  if (resolved.sources.length === 0) {
+    throw new Error("Could not extract a playable stream from this link.");
+  }
+  return resolved;
+}
+
 // server/customCatalog.ts
 var CUSTOM_CATALOG_CATEGORIES = [
   "trending",
   "aireels",
+  "porn",
+  "pornai",
   "movie",
   "tv",
   "kdrama",
@@ -5048,6 +5389,26 @@ async function resolveCustomLinkMetadata(rawUrl, safeFetch) {
       };
     }
   }
+  if (isPornhubVideoUrl(normalizedUrl)) {
+    try {
+      const ph = await resolvePornhubVideo(normalizedUrl);
+      const validBanner = ph.poster && validateExternalUrlSyntax(ph.poster) ? ph.poster : "";
+      return {
+        title: cleanText(ph.title, MAX_TITLE_LEN),
+        bannerUrl: validBanner,
+        poster: toProxiedPosterUrl(validBanner),
+        isFacebook: false
+      };
+    } catch (err) {
+      return {
+        title: "",
+        bannerUrl: "",
+        poster: "",
+        isFacebook: false,
+        warning: err instanceof Error ? err.message : "Could not inspect this video link."
+      };
+    }
+  }
   try {
     const { response, finalUrl } = await safeFetch(normalizedUrl, PREVIEW_HEADERS, 6500, 4);
     if (!response.ok) {
@@ -5137,6 +5498,7 @@ function sanitizeStoredRecord(raw) {
 function deriveFallbackTitle(videoUrl) {
   if (isFacebookVideoUrl(videoUrl)) return "Facebook Video";
   if (isBilibiliVideoUrl(videoUrl)) return "Bilibili Video";
+  if (isPornhubVideoUrl(videoUrl)) return "Direct Video";
   try {
     const parsed = new URL(videoUrl);
     const tail = parsed.pathname.split("/").filter(Boolean).pop() || "";
@@ -5259,7 +5621,7 @@ var CustomCatalogStore = class {
         customUrl: videoUrl,
         customSubtitleUrl: subtitleUrl,
         catalogCategory: cleanCat,
-        runtime: isFacebookVideoUrl(videoUrl) ? "Facebook" : isBilibiliVideoUrl(videoUrl) ? "Bilibili" : "Direct Link",
+        runtime: isFacebookVideoUrl(videoUrl) ? "Facebook" : isBilibiliVideoUrl(videoUrl) ? "Bilibili" : isPornhubVideoUrl(videoUrl) ? "Direct Link" : "Direct Link",
         addedByName,
         createdAtMs: nowMs
       };
@@ -5320,6 +5682,39 @@ var roomManager = new RoomManager();
 var worldChat = new WorldChatManager();
 var rewardsStore = new RewardsStore();
 var customCatalog = new CustomCatalogStore();
+var FIREBASE_OWNER_EMAIL = "kiroshiko70@gmail.com";
+var firebaseWebApiKey = (() => {
+  try {
+    const raw = fs3.readFileSync(path3.resolve(process.cwd(), "firebase-applet-config.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    return typeof parsed.apiKey === "string" ? parsed.apiKey.trim() : "";
+  } catch {
+    return "";
+  }
+})();
+async function verifyFirebaseOwnerIdToken(idToken) {
+  const cleanToken = String(idToken || "").trim();
+  const apiKey = (process.env.FIREBASE_WEB_API_KEY || firebaseWebApiKey).trim();
+  if (!cleanToken || !apiKey) return false;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken: cleanToken })
+      }
+    );
+    if (!resp.ok) return false;
+    const json = await resp.json();
+    const account = Array.isArray(json.users) ? json.users[0] : void 0;
+    return Boolean(
+      account && account.emailVerified === true && String(account.email || "").trim().toLowerCase() === FIREBASE_OWNER_EMAIL
+    );
+  } catch {
+    return false;
+  }
+}
 function extractBearerToken(req) {
   const header = req.headers.authorization;
   if (typeof header !== "string") return void 0;
@@ -5379,9 +5774,23 @@ app.get("/api/catalog/feed", async (req, res) => {
       "romance",
       "top",
       "aireels",
+      "porn",
+      "pornai",
       "all"
     ];
     const safeCat = allowed.includes(category) ? category : "trending";
+    if (safeCat === "porn" || safeCat === "pornai") {
+      const customItems = page === 1 ? customCatalog.list(safeCat) : [];
+      res.json({
+        ok: true,
+        items: customItems,
+        hasMore: false,
+        page,
+        category: safeCat,
+        host: "custom"
+      });
+      return;
+    }
     if (safeCat === "livetv") {
       const liveTvItems2 = page === 1 ? await liveTv.getPhChannels() : [];
       const customItems = page === 1 ? customCatalog.list("livetv") : [];
@@ -5567,7 +5976,7 @@ app.get("/api/catalog/search", async (req, res) => {
       });
       return;
     }
-    if (!q) {
+    if (!q && rawTypeStr !== "hentai" && rawTypeStr !== "porn") {
       res.json({
         ok: true,
         items: [],
@@ -5578,11 +5987,12 @@ app.get("/api/catalog/search", async (req, res) => {
       return;
     }
     const page = Math.min(50, Math.max(1, Number(req.query.page) || 1));
+    const adultFilter = rawTypeStr === "hentai" ? "hentai" : rawTypeStr === "porn" ? "porn" : "all";
     const rawType = Number(rawTypeStr || 0);
-    const subjectType = rawType === 1 || rawType === 2 || rawType === 7 ? rawType : 0;
+    const subjectType = adultFilter !== "all" ? 0 : rawType === 1 || rawType === 2 || rawType === 7 ? rawType : 0;
     const [data, liveMatches] = await Promise.all([
-      moviebox.search(q, page, subjectType),
-      page === 1 && (subjectType === 0 || subjectType === 2) ? liveTv.searchPhChannels(q).catch(() => []) : Promise.resolve([])
+      moviebox.search(q, page, subjectType, adultFilter),
+      adultFilter === "all" && page === 1 && (subjectType === 0 || subjectType === 2) ? liveTv.searchPhChannels(q).catch(() => []) : Promise.resolve([])
     ]);
     if (liveMatches.length > 0) {
       const seen = new Set(liveMatches.map((m) => m.id));
@@ -5735,6 +6145,24 @@ app.post("/api/rewards/auth/register", async (req, res) => {
   try {
     const username = String(req.body?.username || "");
     const password = String(req.body?.password || "");
+    if (isAdminUsername(username)) {
+      if (rewardsStore.isAdminRegistered()) {
+        res.status(400).json({ ok: false, error: "That username is unavailable." });
+        return;
+      }
+      const setupSecret = (process.env.ADMIN_SETUP_SECRET || "").trim();
+      const providedSecret = typeof req.body?.adminSecret === "string" ? req.body.adminSecret.trim() : "";
+      const firebaseIdToken = typeof req.body?.firebaseIdToken === "string" ? req.body.firebaseIdToken.trim() : "";
+      const secretOk = Boolean(setupSecret && providedSecret && providedSecret === setupSecret);
+      const googleOwnerOk = firebaseIdToken ? await verifyFirebaseOwnerIdToken(firebaseIdToken) : false;
+      if (!secretOk && !googleOwnerOk) {
+        res.status(403).json({
+          ok: false,
+          error: "That username is reserved and cannot be registered publicly."
+        });
+        return;
+      }
+    }
     const result = await rewardsStore.registerUser(username, password);
     res.status(201).json({ ok: true, ...result });
   } catch (err) {
@@ -5942,6 +6370,26 @@ app.post("/api/rewards/admin/withdrawals/:id/reject", async (req, res) => {
     });
   }
 });
+app.post("/api/rewards/admin/force-refresh", (req, res) => {
+  if (!requireKiroAdmin(req, res)) return;
+  const rawReloadId = typeof req.body?.reloadId === "string" ? req.body.reloadId.trim() : "";
+  const reloadId = /^reload-[a-zA-Z0-9_-]{4,56}$/.test(rawReloadId) ? rawReloadId : `reload-${Date.now().toString(36)}-${crypto5.randomBytes(3).toString("hex")}`;
+  const rawMessage = typeof req.body?.message === "string" ? req.body.message.replace(/\s+/g, " ").trim() : "";
+  const message = rawMessage.slice(0, 280) || "May bagong update at fixes para mas smooth at better experience ang panonood. Magre-reload ang app saglit.";
+  const rawDelay = Number(req.body?.delaySec);
+  const delaySec = Number.isFinite(rawDelay) ? Math.max(0, Math.min(15, Math.round(rawDelay))) : 5;
+  const senderMemberId = typeof req.body?.senderMemberId === "string" ? req.body.senderMemberId.trim().slice(0, 64) : void 0;
+  const reload = {
+    reloadId,
+    message,
+    delaySec,
+    senderMemberId: senderMemberId || void 0,
+    announcedBy: "kiro",
+    issuedAtMs: Date.now()
+  };
+  const notifiedClients = broadcastAppReload(reload);
+  res.json({ ok: true, reload, notifiedClients });
+});
 var POSTER_CACHE_MAX = 250;
 var POSTER_CACHE_TTL_MS = 15 * 6e4;
 var posterCache = /* @__PURE__ */ new Map();
@@ -6050,6 +6498,7 @@ app.get("/api/sub-proxy", async (req, res) => {
 });
 var VIDEO_RESOLVE_CACHE_TTL_MS = 5 * 6e4;
 var fbResolveCache = /* @__PURE__ */ new Map();
+var phResolveCache = /* @__PURE__ */ new Map();
 var biliResolveCache = /* @__PURE__ */ new Map();
 var biliPlayurlCache = /* @__PURE__ */ new Map();
 function biliCacheKey(ids) {
@@ -6080,10 +6529,11 @@ app.get("/api/video/resolve", async (req, res) => {
   const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
   const isFb = isFacebookVideoUrl(rawUrl);
   const isBili = !isFb && isBilibiliVideoUrl(rawUrl);
-  if (!isFb && !isBili) {
+  const isPh = !isFb && !isBili && isPornhubVideoUrl(rawUrl);
+  if (!isFb && !isBili && !isPh) {
     res.status(400).json({
       ok: false,
-      error: "Unsupported link. Paste a direct .mp4/.m3u8 URL, a public Facebook link, or a Bilibili (bili.im / bilibili.tv) link."
+      error: "Unsupported link. Paste a direct .mp4/.m3u8 URL, a public Facebook link, a Bilibili (bili.im / bilibili.tv) link, or a Pornhub link."
     });
     return;
   }
@@ -6106,6 +6556,28 @@ app.get("/api/video/resolve", async (req, res) => {
       res.json({ ok: true, ...resolved, cached: false });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not resolve Facebook video.";
+      res.status(502).json({ ok: false, error: msg });
+    }
+    return;
+  }
+  if (isPh) {
+    const cached = phResolveCache.get(rawUrl);
+    if (cached && cached.expiresAt > now) {
+      res.json({ ok: true, ...cached.data, cached: true });
+      return;
+    }
+    try {
+      const resolved = await resolvePornhubVideo(rawUrl);
+      if (phResolveCache.size > 100) {
+        for (const [k, v] of phResolveCache) {
+          if (v.expiresAt <= now) phResolveCache.delete(k);
+        }
+        if (phResolveCache.size > 100) phResolveCache.clear();
+      }
+      phResolveCache.set(rawUrl, { data: resolved, expiresAt: now + VIDEO_RESOLVE_CACHE_TTL_MS });
+      res.json({ ok: true, ...resolved, cached: false });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not resolve Pornhub video.";
       res.status(502).json({ ok: false, error: msg });
     }
     return;
@@ -6424,7 +6896,8 @@ app.get("/api/play-compat", async (req, res) => {
   const rawUrl = String(req.query.u || "");
   const cookieHeader = typeof req.query.c === "string" ? req.query.c.slice(0, 2048) : "";
   const refererHeader = typeof req.query.r === "string" ? req.query.r.slice(0, 512) : "";
-  const rawStart = Number(req.query.ss) || 0;
+  const isLive = req.query.live === "1";
+  const rawStart = isLive ? 0 : Number(req.query.ss) || 0;
   const startSec = Number.isFinite(rawStart) ? Math.max(0, Math.min(8 * 3600, Math.round(rawStart * 100) / 100)) : 0;
   const windowSec = Math.max(30, Math.min(360, Math.floor(Number(req.query.dur) || 300)));
   const targetQuality = Number(req.query.q) || 0;
@@ -6643,6 +7116,29 @@ function broadcastWorldChat(message) {
     }
   }
 }
+function broadcastAppReload(reload) {
+  const serialized = JSON.stringify({
+    type: "app:reload",
+    reload
+  });
+  const targets = /* @__PURE__ */ new Set();
+  for (const peer of worldSockets) {
+    if (peer.ws.readyState === WebSocket.OPEN) {
+      targets.add(peer.ws);
+    }
+  }
+  for (const peers of roomSockets.values()) {
+    for (const peer of peers) {
+      if (peer.ws.readyState === WebSocket.OPEN) {
+        targets.add(peer.ws);
+      }
+    }
+  }
+  for (const ws of targets) {
+    ws.send(serialized);
+  }
+  return targets.size;
+}
 function disconnectTimerKey(roomCode, memberId) {
   return `${roomCode}:${memberId}`;
 }
@@ -6781,6 +7277,9 @@ wss.on("connection", (ws) => {
       if (meta.roomCode && meta.roomCode !== code) {
         const oldSet = roomSockets.get(meta.roomCode);
         oldSet?.delete(meta);
+        if (oldSet && oldSet.size === 0) {
+          roomSockets.delete(meta.roomCode);
+        }
         finalizeMemberRemoval(meta.roomCode, meta.memberId, nowMs);
       }
       const joinResult = roomManager.joinMember(
@@ -6873,6 +7372,18 @@ wss.on("connection", (ws) => {
       }
       case "playback:update": {
         const prevRoomSnap = roomManager.getRoomSnapshot(meta.roomCode, nowMs);
+        if (prevRoomSnap && prevRoomSnap.hostId && prevRoomSnap.hostId !== meta.memberId) {
+          sendJson(ws, { type: "error", message: "Only the host can control playback." });
+          sendJson(ws, {
+            type: "playback:state",
+            playback: prevRoomSnap.playback,
+            serverTimeMs: nowMs,
+            actorId: prevRoomSnap.hostId,
+            actorName: "Host",
+            reason: "sync"
+          });
+          return;
+        }
         const prevPlaying = prevRoomSnap?.playback.isPlaying ?? null;
         const playback = roomManager.updatePlayback(
           meta.roomCode,
@@ -6932,6 +7443,19 @@ wss.on("connection", (ws) => {
         return;
       }
       case "playback:seek": {
+        const prevRoomSnap = roomManager.getRoomSnapshot(meta.roomCode, nowMs);
+        if (prevRoomSnap && prevRoomSnap.hostId && prevRoomSnap.hostId !== meta.memberId) {
+          sendJson(ws, { type: "error", message: "Only the host can seek or forward the video." });
+          sendJson(ws, {
+            type: "playback:state",
+            playback: prevRoomSnap.playback,
+            serverTimeMs: nowMs,
+            actorId: prevRoomSnap.hostId,
+            actorName: "Host",
+            reason: "sync"
+          });
+          return;
+        }
         const playback = roomManager.seekPlayback(meta.roomCode, event.positionSec, nowMs, meta.memberId);
         if (playback) {
           broadcast(meta.roomCode, {
@@ -6946,7 +7470,13 @@ wss.on("connection", (ws) => {
         return;
       }
       case "media:change": {
-        const updated = roomManager.changeMedia(meta.roomCode, event.media, nowMs);
+        const prevRoomSnap = roomManager.getRoomSnapshot(meta.roomCode, nowMs);
+        if (prevRoomSnap && prevRoomSnap.hostId && prevRoomSnap.hostId !== meta.memberId) {
+          sendJson(ws, { type: "error", message: "Only the host can change the movie or episode." });
+          sendJson(ws, { type: "room:state", room: prevRoomSnap, serverTimeMs: nowMs });
+          return;
+        }
+        const updated = roomManager.changeMedia(meta.roomCode, event.media, nowMs, meta.memberId);
         if (updated) {
           broadcast(meta.roomCode, {
             type: "media:updated",
@@ -6960,7 +7490,13 @@ wss.on("connection", (ws) => {
         return;
       }
       case "media:mirror": {
-        const updated = roomManager.updateMirror(meta.roomCode, event.sourceIndex, event.useProxy, nowMs);
+        const updated = roomManager.updateMirror(
+          meta.roomCode,
+          event.sourceIndex,
+          event.useProxy,
+          nowMs,
+          meta.memberId
+        );
         if (updated) {
           const snapshot = roomManager.getRoomSnapshot(meta.roomCode, nowMs);
           if (snapshot) {

@@ -13,7 +13,7 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import type { MediaItem } from '../shared/types';
-import { isBilibiliVideoUrl, isFacebookVideoUrl } from '../shared/videoLinks';
+import { isBilibiliVideoUrl, isFacebookVideoUrl, isPornhubVideoUrl } from '../shared/videoLinks';
 import { OperationType, db, handleFirestoreError } from './firebase';
 
 export const CUSTOM_LINK_COLLECTION = 'customLinks';
@@ -21,6 +21,8 @@ export const CUSTOM_LINK_ID_RE = /^custom-[a-zA-Z0-9_-]{4,64}$/;
 export const CUSTOM_LINK_CATEGORIES = [
   'trending',
   'aireels',
+  'porn',
+  'pornai',
   'movie',
   'tv',
   'kdrama',
@@ -137,7 +139,9 @@ function mapDocToMediaItem(docId: string, raw: FirestoreCustomLinkDoc): MediaIte
           ? 'Facebook'
           : isBilibiliVideoUrl(customUrl)
             ? 'Bilibili'
-            : 'Direct Link'),
+            : isPornhubVideoUrl(customUrl)
+              ? 'Direct Link'
+              : 'Direct Link'),
     )
       .trim()
       .slice(0, MAX_CUSTOM_RUNTIME_LEN),
@@ -221,7 +225,9 @@ export async function saveCustomLinkToFirestore(
     ? 'Facebook Video'
     : isBilibiliVideoUrl(customUrl)
       ? 'Bilibili Video'
-      : 'Saved Stream';
+      : isPornhubVideoUrl(customUrl)
+        ? 'Direct Video'
+        : 'Saved Stream';
   const title =
     String(input.title || '').replace(/\s+/g, ' ').trim().slice(0, MAX_CUSTOM_TITLE_LEN) ||
     fallbackTitle;
@@ -234,7 +240,9 @@ export async function saveCustomLinkToFirestore(
       ? 'Facebook'
       : isBilibiliVideoUrl(customUrl)
         ? 'Bilibili'
-        : 'Direct Link')
+        : isPornhubVideoUrl(customUrl)
+          ? 'Direct Link'
+          : 'Direct Link')
   ).slice(0, MAX_CUSTOM_RUNTIME_LEN);
   const rawEmailPrefix = (user.email || '').split('@')[0] || '';
   const addedByName = (
