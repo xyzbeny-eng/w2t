@@ -727,13 +727,9 @@ class MainActivity : AppCompatActivity() {
         if (isInPictureInPictureMode) {
             splashOverlay.visibility = View.GONE
             errorOverlay.visibility = View.GONE
-            if (customView != null) {
-                fullscreenContainer.visibility = View.VISIBLE
-                webView.visibility = View.GONE
-            } else {
-                fullscreenContainer.visibility = View.GONE
-                webView.visibility = View.VISIBLE
-            }
+            // Ensure the main WebView remains visible during PiP so HTML5 video elements render correctly without black screens
+            fullscreenContainer.visibility = View.GONE
+            webView.visibility = View.VISIBLE
         } else {
             setImmersiveMode(true)
             webView.onResume()
