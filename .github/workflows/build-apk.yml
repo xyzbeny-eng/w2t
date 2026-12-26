@@ -13,6 +13,9 @@ on:
         required: false
         type: string
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -89,3 +92,18 @@ jobs:
           path: android-apk/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Direct Download Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android-apk/app/build/outputs/apk/debug/app-debug.apk SabayWatch.apk
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest \
+              --target "$GITHUB_SHA" \
+              --title "SabayWatch Android APK" \
+              --notes "Latest SabayWatch Android build — direct download, no login required." \
+              --latest
+          fi
+          gh release upload latest SabayWatch.apk --clobber
+          echo "Direct download URL: https://github.com/${{ github.repository }}/releases/latest/download/SabayWatch.apk"
