@@ -3,12 +3,18 @@ package com.sabaywatch.app
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -18,6 +24,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -32,15 +39,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var fullscreenContainer: FrameLayout
-    private lateinit var progressBar: ProgressBar
+    private lateinit var splashOverlay: LinearLayout
     private lateinit var errorOverlay: LinearLayout
     private lateinit var errorSubtitle: TextView
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var splashDismissed = false
+    private var rootPollAttempts = 0
+
     private val appUrl: String = BuildConfig.APP_URL
     private val appHost: String? by lazy { Uri.parse(appUrl).host?.lowercase() }
+
+    private val splashTimeoutRunnable = Runnable {
+        if (!splashDismissed) {
+            hideSplash()
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,26 +65,35 @@ class MainActivity : AppCompatActivity() {
 
         window.statusBarColor = Color.parseColor("#07070D")
         window.navigationBarColor = Color.parseColor("#07070D")
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
 
         buildLayout()
+        setImmersiveMode(true)
         configureWebView()
         setupBackNavigation()
 
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
+            hideSplash()
         } else {
+            scheduleSplashTimeout()
             webView.loadUrl(appUrl)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            setImmersiveMode(true)
         }
     }
 
     private fun buildLayout() {
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#07070D"))
-            fitsSystemWindows = true
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -91,14 +117,51 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            visibility = View.GONE
+        val splashLogo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher_foreground)
+            layoutParams = LinearLayout.LayoutParams(dp(92), dp(92)).apply {
+                bottomMargin = dp(12)
+            }
+        }
+
+        val splashTitle = TextView(this).apply {
+            text = "SabayWatch"
+            setTextColor(Color.parseColor("#F5F5F7"))
+            textSize = 24f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = -0.02f
+            gravity = Gravity.CENTER
+        }
+
+        val splashSubtitle = TextView(this).apply {
+            text = "Loading watch party…"
+            setTextColor(Color.parseColor("#71717A"))
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(22))
+        }
+
+        val splashSpinner = ProgressBar(this).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#8B5CF6"))
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+        }
+
+        splashOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#07070D"))
+            visibility = View.VISIBLE
+            isClickable = true
+            isFocusable = true
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                dp(3),
-                Gravity.TOP
+                FrameLayout.LayoutParams.MATCH_PARENT
             )
+            addView(splashLogo)
+            addView(splashTitle)
+            addView(splashSubtitle)
+            addView(splashSpinner)
         }
 
         errorSubtitle = TextView(this).apply {
@@ -117,6 +180,7 @@ class MainActivity : AppCompatActivity() {
             isAllCaps = false
             setOnClickListener {
                 errorOverlay.visibility = View.GONE
+                showSplash()
                 webView.loadUrl(appUrl)
             }
         }
@@ -144,8 +208,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         rootContainer.addView(webView)
-        rootContainer.addView(progressBar)
         rootContainer.addView(errorOverlay)
+        rootContainer.addView(splashOverlay)
         rootContainer.addView(fullscreenContainer)
 
         setContentView(rootContainer)
@@ -194,8 +258,22 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                progressBar.visibility = View.GONE
                 CookieManager.getInstance().flush()
+                if (!splashDismissed && !url.isNullOrBlank()) {
+                    val uri = Uri.parse(url)
+                    val host = uri.host?.lowercase().orEmpty()
+                    val path = uri.path?.lowercase().orEmpty()
+
+                    // Keep the SabayWatch splash covering AI Studio's cookie-check / auth-bridge screen
+                    if (host == "accounts.google.com" && path.contains("signin")) {
+                        hideSplash()
+                        return
+                    }
+                    if (appHost != null && host == appHost && !path.contains("__cookie_check")) {
+                        rootPollAttempts = 0
+                        pollForAppReady()
+                    }
+                }
             }
 
             override fun onReceivedError(
@@ -205,6 +283,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
+                    hideSplash()
                     val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
                         ?: "Connection error. Check your internet and retry."
                     errorSubtitle.text = desc
@@ -214,15 +293,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                if (newProgress in 1..99) {
-                    progressBar.visibility = View.VISIBLE
-                    progressBar.progress = newProgress
-                } else {
-                    progressBar.visibility = View.GONE
-                }
-            }
-
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (view == null) return
                 if (customView != null) {
@@ -240,7 +310,6 @@ class MainActivity : AppCompatActivity() {
                 )
                 fullscreenContainer.visibility = View.VISIBLE
                 webView.visibility = View.GONE
-                rootContainer.fitsSystemWindows = false
                 setImmersiveMode(true)
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
@@ -251,12 +320,57 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun pollForAppReady() {
+        if (splashDismissed) return
+        rootPollAttempts += 1
+        webView.evaluateJavascript(
+            "(function(){var r=document.getElementById('root');return !!(r&&r.children&&r.children.length>0);})()"
+        ) { result ->
+            if (splashDismissed) return@evaluateJavascript
+            if (result == "true" || rootPollAttempts >= 18) {
+                hideSplash()
+            } else {
+                mainHandler.postDelayed({ pollForAppReady() }, 250L)
+            }
+        }
+    }
+
+    private fun showSplash() {
+        mainHandler.removeCallbacks(splashTimeoutRunnable)
+        splashDismissed = false
+        rootPollAttempts = 0
+        splashOverlay.alpha = 1f
+        splashOverlay.visibility = View.VISIBLE
+        scheduleSplashTimeout()
+    }
+
+    private fun scheduleSplashTimeout() {
+        mainHandler.removeCallbacks(splashTimeoutRunnable)
+        mainHandler.postDelayed(splashTimeoutRunnable, 12_000L)
+    }
+
+    private fun hideSplash() {
+        if (splashDismissed) return
+        splashDismissed = true
+        mainHandler.removeCallbacks(splashTimeoutRunnable)
+        splashOverlay.animate()
+            .alpha(0f)
+            .setDuration(240L)
+            .withEndAction {
+                splashOverlay.visibility = View.GONE
+            }
+            .start()
+    }
+
     private fun isAllowedInAppHost(host: String): Boolean {
         val primary = appHost
         if (primary != null && (host == primary || host.endsWith(".$primary"))) {
             return true
         }
-        return host.endsWith(".run.app")
+        return host.endsWith(".run.app") ||
+            host == "aistudio.google.com" ||
+            host == "makersuite.google.com" ||
+            host == "accounts.google.com"
     }
 
     private fun openExternal(uri: Uri) {
@@ -287,11 +401,10 @@ class MainActivity : AppCompatActivity() {
         fullscreenContainer.removeView(view)
         fullscreenContainer.visibility = View.GONE
         webView.visibility = View.VISIBLE
-        rootContainer.fitsSystemWindows = true
         customView = null
         customViewCallback?.onCustomViewHidden()
         customViewCallback = null
-        setImmersiveMode(false)
+        setImmersiveMode(true)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
@@ -327,10 +440,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        setImmersiveMode(true)
         webView.onResume()
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         exitCustomFullscreen()
         webView.destroy()
         super.onDestroy()
