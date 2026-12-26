@@ -604,6 +604,13 @@ class MainActivity : AppCompatActivity() {
                 exitCustomFullscreen()
             }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                buildPipParams()?.let { enterPictureInPictureMode(it) }
+            } catch (_: Exception) {
+                // Ignore if PiP is blocked by device settings
+            }
+        }
     }
 
     private fun buildPipIsolationJs(active: Boolean): String {
