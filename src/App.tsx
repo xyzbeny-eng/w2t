@@ -62,12 +62,19 @@ import { PosterCard } from './components/PosterCard';
 import { SyncedPlayer } from './components/SyncedPlayer';
 import { RoomPanel, type RoomTab } from './components/RoomPanel';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, isAdminUser, signInWithGoogle, signOutFirebase } from './lib/firebase';
+import {
+  auth,
+  isAdminUser,
+  signInWithGoogle,
+  signInWithGoogleCredential,
+  signOutFirebase,
+} from './lib/firebase';
 import {
   deleteCustomLinkFromFirestore,
   saveCustomLinkToFirestore,
   subscribePublicCustomLinks,
 } from './lib/customLinksDb';
+import { AppAuthHandoff } from './components/AppAuthHandoff';
 import { CustomLinkSheet, type SaveCustomCatalogPayload } from './components/CustomLinkSheet';
 import { WorldChatView } from './components/WorldChatView';
 import { RewardsView } from './components/RewardsView';
@@ -662,6 +669,46 @@ export default function App() {
     });
   }, []);
 
+  // Browser-based Google sign-in handoff state (?app_auth=1 launched from the SabayWatch APK)
+  const [appAuthMode, setAppAuthMode] = useState<{ active: boolean; nonce: string }>(() => {
+    if (typeof window === 'undefined') return { active: false, nonce: '' };
+    const params = new URLSearchParams(window.location.search);
+    return {
+      active: params.get('app_auth') === '1',
+      nonce: params.get('app_nonce') || '',
+    };
+  });
+
+  // Receive Google OAuth credential returned from Chrome via sabaywatch://auth deep link
+  useEffect(() => {
+    type AppAuthPayload = { idToken?: string; accessToken?: string };
+    type BridgeWindow = Window & {
+      __sabayWatchCompleteAppAuth?: (payload: AppAuthPayload) => Promise<void>;
+      __sabayWatchPendingAuth?: AppAuthPayload;
+    };
+    const win = window as BridgeWindow;
+    const complete = async (payload: AppAuthPayload) => {
+      try {
+        const user = await signInWithGoogleCredential(payload?.idToken, payload?.accessToken);
+        setFirebaseUser(user);
+      } catch (err) {
+        console.warn(
+          'Could not complete app Google sign-in:',
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    };
+    win.__sabayWatchCompleteAppAuth = complete;
+    if (win.__sabayWatchPendingAuth) {
+      const pending = win.__sabayWatchPendingAuth;
+      delete win.__sabayWatchPendingAuth;
+      void complete(pending);
+    }
+    return () => {
+      delete win.__sabayWatchCompleteAppAuth;
+    };
+  }, []);
+
   // Subscribe to shared public customLinks in Firestore (synced live across ais-dev & ais-pre)
   useEffect(() => {
     return subscribePublicCustomLinks(
@@ -1066,7 +1113,18 @@ export default function App() {
     [ensureRoom, room, resolveMediaBundle],
   );
 
-  const handleSignInCloud = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+  const handleSignInCloud = useCallback(async (): Promise<{
+    ok: boolean;
+    pendingAppAuth?: boolean;
+    error?: string;
+  }> => {
+    const nativeBridge = (window as Window & {
+      SabayWatchNative?: { startGoogleSignIn?: () => void };
+    }).SabayWatchNative;
+    if (typeof nativeBridge?.startGoogleSignIn === 'function') {
+      nativeBridge.startGoogleSignIn();
+      return { ok: true, pendingAppAuth: true };
+    }
     try {
       const user = await signInWithGoogle();
       setFirebaseUser(user);
@@ -1148,11 +1206,49 @@ export default function App() {
         saveName(payload.displayName);
       }
       const activeUser = firebaseUser || auth.currentUser;
+      // If not signed in (e.g., Android WebView where Google OAuth is blocked), save directly to this server's catalog
       if (!activeUser || !activeUser.emailVerified) {
-        return {
-          ok: false,
-          error: 'Please sign in with Google first so this link syncs to both Dev and Shared (ais-pre).',
-        };
+        try {
+          const res = await fetch('/api/catalog/custom', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              videoUrl: payload.videoUrl,
+              title: payload.title.trim(),
+              subtitleUrl: payload.subtitleUrl,
+              bannerUrl: payload.bannerUrl.trim(),
+              category: payload.category,
+              addedByName: payload.displayName || memberName || undefined,
+            }),
+          });
+          const json = await res.json();
+          if (!res.ok || !json?.ok || !json.item) {
+            return {
+              ok: false,
+              error: json?.error || 'Could not save link to catalog.',
+            };
+          }
+          const savedItem = json.item as MediaItem;
+          setLocalCustomLinks((prev) => [
+            savedItem,
+            ...prev.filter((x) => x.id !== savedItem.id),
+          ]);
+          const targetCat = (savedItem.catalogCategory || payload.category) as FeedCategory;
+          if (category !== targetCat) {
+            setCategory(targetCat);
+          }
+          if (payload.watchNow) {
+            await handleSelectMovie(savedItem, 1, 1);
+          } else {
+            setView('home');
+          }
+          return { ok: true, item: savedItem };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Could not save link to catalog.',
+          };
+        }
       }
       try {
         let resolvedTitle = payload.title.trim();
@@ -1207,7 +1303,7 @@ export default function App() {
         };
       }
     },
-    [category, firebaseUser, handleSelectMovie],
+    [category, firebaseUser, handleSelectMovie, memberName],
   );
 
   const handleDeleteCustomItem = useCallback(
@@ -1433,18 +1529,27 @@ export default function App() {
     const cloudForCategory = cloudCustomLinks.filter(
       (item) => item.catalogCategory === category,
     );
-    if (cloudForCategory.length === 0) return feedItems;
-    const seenIds = new Set(cloudForCategory.map((c) => c.id));
-    const seenUrls = new Set(
-      cloudForCategory.map((c) => `${c.catalogCategory}|${c.customUrl}`),
+    const localForCategory = localCustomLinks.filter(
+      (item) => item.catalogCategory === category,
     );
+    if (cloudForCategory.length === 0 && localForCategory.length === 0) return feedItems;
+    const seenIds = new Set<string>();
+    const seenUrls = new Set<string>();
+    const customItems: MediaItem[] = [];
+    for (const item of [...cloudForCategory, ...localForCategory]) {
+      const urlKey = item.customUrl ? `${item.catalogCategory}|${item.customUrl}` : '';
+      if (seenIds.has(item.id) || (urlKey && seenUrls.has(urlKey))) continue;
+      seenIds.add(item.id);
+      if (urlKey) seenUrls.add(urlKey);
+      customItems.push(item);
+    }
     const rest = feedItems.filter(
       (item) =>
         !seenIds.has(item.id) &&
         !(item.customUrl && seenUrls.has(`${item.catalogCategory}|${item.customUrl}`)),
     );
-    return [...cloudForCategory, ...rest];
-  }, [cloudCustomLinks, category, feedItems]);
+    return [...customItems, ...rest];
+  }, [cloudCustomLinks, localCustomLinks, category, feedItems]);
 
   const rankedItems = useMemo(() => visibleFeedItems.slice(0, 12), [visibleFeedItems]);
   const newReleaseItems = useMemo(
@@ -1454,6 +1559,21 @@ export default function App() {
         : visibleFeedItems.slice(0, 12),
     [visibleFeedItems],
   );
+
+  if (appAuthMode.active) {
+    return (
+      <AppAuthHandoff
+        nonce={appAuthMode.nonce}
+        onContinueInBrowser={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('app_auth');
+          url.searchParams.delete('app_nonce');
+          window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          setAppAuthMode({ active: false, nonce: '' });
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-transparent text-[#F5F5F7] pb-28 lg:pb-12">

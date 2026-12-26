@@ -34,6 +34,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
+import java.security.SecureRandom
 
 class MainActivity : AppCompatActivity() {
 
@@ -50,6 +52,9 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var splashDismissed = false
     private var rootPollAttempts = 0
+    private var webAppReady = false
+    private var pendingAuthNonce: String? = null
+    private var pendingAuthPayload: JSONObject? = null
 
     private val appUrl: String = BuildConfig.APP_URL
     private val appHost: String? by lazy { Uri.parse(appUrl).host?.lowercase() }
@@ -78,11 +83,23 @@ class MainActivity : AppCompatActivity() {
 
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
+            pendingAuthNonce = savedInstanceState.getString("pending_auth_nonce")
             hideSplash()
+            mainHandler.postDelayed({
+                webAppReady = true
+                flushPendingAuthPayload()
+            }, 400L)
         } else {
             scheduleSplashTimeout()
             webView.loadUrl(appUrl)
         }
+        handleAuthDeepLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAuthDeepLink(intent)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -238,7 +255,7 @@ class MainActivity : AppCompatActivity() {
             setSupportMultipleWindows(false)
         }
 
-        webView.addJavascriptInterface(OrientationBridge(), "SabayWatchNative")
+        webView.addJavascriptInterface(NativeBridge(), "SabayWatchNative")
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
@@ -330,6 +347,8 @@ class MainActivity : AppCompatActivity() {
         ) { result ->
             if (splashDismissed) return@evaluateJavascript
             if (result == "true" || rootPollAttempts >= 18) {
+                webAppReady = true
+                flushPendingAuthPayload()
                 hideSplash()
             } else {
                 mainHandler.postDelayed({ pollForAppReady() }, 250L)
@@ -410,7 +429,78 @@ class MainActivity : AppCompatActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
-    private inner class OrientationBridge {
+    private fun generateAuthNonce(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun parseFragmentOrQuery(uri: Uri): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        val rawFragment = uri.encodedFragment.orEmpty()
+        if (rawFragment.isNotBlank()) {
+            rawFragment.split("&").forEach { pair ->
+                val idx = pair.indexOf('=')
+                if (idx > 0) {
+                    val key = Uri.decode(pair.substring(0, idx))
+                    val value = Uri.decode(pair.substring(idx + 1))
+                    result[key] = value
+                }
+            }
+        }
+        if (result.isEmpty()) {
+            uri.queryParameterNames.forEach { name ->
+                uri.getQueryParameter(name)?.let { result[name] = it }
+            }
+        }
+        return result
+    }
+
+    private fun handleAuthDeepLink(incoming: Intent?) {
+        val uri = incoming?.data ?: return
+        if (uri.scheme?.lowercase() != "sabaywatch" || uri.host?.lowercase() != "auth") {
+            return
+        }
+        incoming.data = null
+        val params = parseFragmentOrQuery(uri)
+        val returnedNonce = params["nonce"].orEmpty()
+        val expectedNonce = pendingAuthNonce
+        if (expectedNonce.isNullOrBlank() || returnedNonce != expectedNonce) {
+            return
+        }
+        val idToken = params["id_token"].orEmpty()
+        val accessToken = params["access_token"].orEmpty()
+        if (idToken.isBlank() && accessToken.isBlank()) {
+            return
+        }
+        pendingAuthNonce = null
+        pendingAuthPayload = JSONObject().apply {
+            put("idToken", idToken)
+            put("accessToken", accessToken)
+        }
+        flushPendingAuthPayload()
+    }
+
+    private fun flushPendingAuthPayload() {
+        val payload = pendingAuthPayload ?: return
+        if (!webAppReady) return
+        val currentHost = webView.url?.let { Uri.parse(it).host?.lowercase() }.orEmpty()
+        val primary = appHost
+        val trusted = (primary != null && (currentHost == primary || currentHost.endsWith(".$primary"))) ||
+            currentHost.endsWith(".run.app")
+        if (!trusted) return
+
+        pendingAuthPayload = null
+        val jsonLiteral = JSONObject.quote(payload.toString())
+        mainHandler.post {
+            webView.evaluateJavascript(
+                "(function(){try{var p=JSON.parse($jsonLiteral);if(typeof window.__sabayWatchCompleteAppAuth==='function'){window.__sabayWatchCompleteAppAuth(p);}else{window.__sabayWatchPendingAuth=p;}}catch(e){}})();",
+                null
+            )
+        }
+    }
+
+    private inner class NativeBridge {
         @JavascriptInterface
         fun setOrientation(mode: String?) {
             val target = when (mode?.lowercase()) {
@@ -427,6 +517,26 @@ class MainActivity : AppCompatActivity() {
                     currentHost.endsWith(".run.app")
                 if (!trusted) return@post
                 requestedOrientation = target
+            }
+        }
+
+        @JavascriptInterface
+        fun startGoogleSignIn() {
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                val currentHost = webView.url?.let { Uri.parse(it).host?.lowercase() }.orEmpty()
+                val primary = appHost
+                val trusted = (primary != null && (currentHost == primary || currentHost.endsWith(".$primary"))) ||
+                    currentHost.endsWith(".run.app")
+                if (!trusted) return@post
+
+                val nonce = generateAuthNonce()
+                pendingAuthNonce = nonce
+                val authUri = Uri.parse(appUrl).buildUpon()
+                    .appendQueryParameter("app_auth", "1")
+                    .appendQueryParameter("app_nonce", nonce)
+                    .build()
+                openExternal(authUri)
             }
         }
     }
@@ -453,6 +563,7 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         webView.saveState(outState)
+        pendingAuthNonce?.let { outState.putString("pending_auth_nonce", it) }
     }
 
     override fun onPause() {

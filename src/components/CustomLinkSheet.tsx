@@ -31,7 +31,7 @@ interface CustomLinkSheetProps {
     displayName: string,
     poster?: string,
   ) => void;
-  onSignInCloud: () => Promise<{ ok: boolean; error?: string }>;
+  onSignInCloud: () => Promise<{ ok: boolean; pendingAppAuth?: boolean; error?: string }>;
   onSignOutCloud: () => Promise<void>;
   onSyncLocalToCloud: () => Promise<{ ok: boolean; syncedCount: number; error?: string }>;
   onSaveToCatalog: (
@@ -90,6 +90,19 @@ export function CustomLinkSheet({
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
   const [error, setError] = useState('');
+
+  const nativeBridge =
+    typeof window !== 'undefined'
+      ? (
+          window as Window & {
+            SabayWatchNative?: { startGoogleSignIn?: () => void };
+          }
+        ).SabayWatchNative
+      : undefined;
+  const hasNativeAppAuth = typeof nativeBridge?.startGoogleSignIn === 'function';
+  const isAndroidWebView =
+    typeof window !== 'undefined' &&
+    (Boolean(nativeBridge) || /;\s*wv\)/i.test(navigator.userAgent));
 
   if (!open) return null;
 
@@ -162,10 +175,6 @@ export function CustomLinkSheet({
       setError('Please select which catalog to save this link to first.');
       return;
     }
-    if (!isSignedInToCloud) {
-      setError('Please sign in with Google first so this link syncs to both Dev and Shared (ais-pre).');
-      return;
-    }
 
     setError('');
     setSaving(true);
@@ -197,6 +206,8 @@ export function CustomLinkSheet({
       const res = await onSignInCloud();
       if (!res.ok) {
         setError(res.error || 'Google sign-in failed.');
+      } else if (res.pendingAppAuth) {
+        setSyncNotice('Complete Google sign-in in your browser — you will return to SabayWatch automatically.');
       }
     } finally {
       setAuthBusy(false);
@@ -475,10 +486,10 @@ export function CustomLinkSheet({
 
             {/* Save to Catalog toggle + required category picker + shared cloud sync */}
             <div className="rounded-xl border border-[#2A2A34] bg-[#101014] p-3 space-y-2.5">
-              {unsyncedLocalCount > 0 && (
+              {unsyncedLocalCount > 0 && (isSignedInToCloud || !isAndroidWebView || hasNativeAppAuth) && (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-[#22D3EE]/35 bg-[#06B6D4]/10 px-2.5 py-2">
                   <span className="text-[11px] text-[#67E8F9]">
-                    {unsyncedLocalCount} local saved link{unsyncedLocalCount === 1 ? '' : 's'} not yet synced to ais-pre.
+                    {unsyncedLocalCount} server-saved link{unsyncedLocalCount === 1 ? '' : 's'} not yet synced to Cloud.
                   </span>
                   <button
                     type="button"
@@ -559,20 +570,33 @@ export function CustomLinkSheet({
                         Out
                       </button>
                     </div>
+                  ) : isAndroidWebView && !hasNativeAppAuth ? (
+                    <div className="rounded-lg border border-[#2A2A34] bg-[#16161D] px-2.5 py-2 text-[11px] text-[#A1A1AA]">
+                      No sign-in needed in the app — saves straight to this server&apos;s catalog. Update SabayWatch APK to enable browser Google sign-in with automatic return for permanent Cloud sync.
+                    </div>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={authBusy}
-                      onClick={() => void handleCloudSignIn()}
-                      className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 px-3 text-xs font-semibold text-[#E9D5FF] hover:bg-[#8B5CF6]/25 disabled:opacity-60"
-                    >
-                      {authBusy ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Cloud className="h-3.5 w-3.5 text-[#C4B5FD]" />
-                      )}
-                      Sign in with Google to sync to ais-pre
-                    </button>
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        disabled={authBusy}
+                        onClick={() => void handleCloudSignIn()}
+                        className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 px-3 text-xs font-semibold text-[#E9D5FF] hover:bg-[#8B5CF6]/25 disabled:opacity-60"
+                      >
+                        {authBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Cloud className="h-3.5 w-3.5 text-[#C4B5FD]" />
+                        )}
+                        {hasNativeAppAuth
+                          ? 'Sign in with Google (opens browser)'
+                          : 'Sign in with Google to sync to Cloud'}
+                      </button>
+                      <p className="text-[11px] text-[#71717A]">
+                        {hasNativeAppAuth
+                          ? 'Signs in via Chrome and returns right back to the app for permanent sync. Optional — saving works without sign-in too.'
+                          : 'Optional — saving without sign-in adds it to this server right away.'}
+                      </p>
+                    </div>
                   )}
                 </div>
               )}

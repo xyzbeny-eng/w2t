@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   getAuth,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type User,
@@ -90,6 +91,37 @@ export function isAdminUser(user: User | null | undefined): boolean {
 export async function signInWithGoogle(): Promise<User> {
   const cred = await signInWithPopup(auth, googleProvider);
   return cred.user;
+}
+
+export async function signInWithGoogleWithTokens(): Promise<{
+  user: User;
+  idToken: string;
+  accessToken: string;
+}> {
+  const cred = await signInWithPopup(auth, googleProvider);
+  const oauth = GoogleAuthProvider.credentialFromResult(cred);
+  return {
+    user: cred.user,
+    idToken: oauth?.idToken || '',
+    accessToken: oauth?.accessToken || '',
+  };
+}
+
+export async function signInWithGoogleCredential(
+  idToken?: string,
+  accessToken?: string,
+): Promise<User> {
+  const cleanId = String(idToken || '').trim();
+  const cleanAccess = String(accessToken || '').trim();
+  if (!cleanId && !cleanAccess) {
+    throw new Error('Missing Google sign-in token.');
+  }
+  const credential = GoogleAuthProvider.credential(
+    cleanId || null,
+    cleanAccess || undefined,
+  );
+  const result = await signInWithCredential(auth, credential);
+  return result.user;
 }
 
 export async function signOutFirebase(): Promise<void> {
