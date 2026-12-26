@@ -1004,7 +1004,7 @@ app.get('/api/bilibili/compat', async (req: Request, res: Response) => {
   const startSec = Number.isFinite(rawStart)
     ? Math.max(0, Math.min(8 * 3600, Math.round(rawStart * 100) / 100))
     : 0;
-  const windowSec = Math.max(30, Math.min(240, Math.floor(Number(req.query.dur) || 180)));
+  const windowSec = Math.max(30, Math.min(360, Math.floor(Number(req.query.dur) || 300)));
 
   try {
     const playurl = await getCachedBilibiliPlayurl(ids);
@@ -1062,7 +1062,7 @@ app.get('/api/bilibili/compat', async (req: Request, res: Response) => {
       '-c:a', safeAudioUrl ? 'copy' : 'aac',
       '-avoid_negative_ts', 'make_zero',
       '-movflags', 'empty_moov+default_base_moof',
-      '-frag_duration', '500000',
+      '-frag_duration', '1000000',
       '-f', 'mp4',
       'pipe:1',
     );
@@ -1191,7 +1191,7 @@ app.get('/api/media-proxy', async (req: Request, res: Response) => {
         headers.Origin = validReferer.origin;
       }
     }
-    const MAX_PROXY_CHUNK_BYTES = 4 * 1024 * 1024;
+    const MAX_PROXY_CHUNK_BYTES = 8 * 1024 * 1024;
     const range = req.headers.range;
     if (typeof range === 'string') {
       const m = range.match(/^bytes=(\d+)-(\d*)$/i);
@@ -1268,7 +1268,13 @@ app.get('/api/media-proxy', async (req: Request, res: Response) => {
     if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
     if (contentLength) res.setHeader('Content-Length', contentLength);
     if (contentRange) res.setHeader('Content-Range', contentRange);
-    res.setHeader('Cache-Control', 'no-store');
+    const isCacheableSegment =
+      cleanPath.endsWith('.ts') ||
+      cleanPath.endsWith('.m4s') ||
+      cleanPath.endsWith('.mp4') ||
+      cleanPath.endsWith('.m4v') ||
+      cleanPath.endsWith('.webm');
+    res.setHeader('Cache-Control', isCacheableSegment ? 'private, max-age=120' : 'no-store');
     res.setHeader('X-Accel-Buffering', 'no');
 
     if (!response.body) {
@@ -1308,7 +1314,7 @@ app.get('/api/play-compat', async (req: Request, res: Response) => {
   const startSec = Number.isFinite(rawStart)
     ? Math.max(0, Math.min(8 * 3600, Math.round(rawStart * 100) / 100))
     : 0;
-  const windowSec = Math.max(30, Math.min(240, Math.floor(Number(req.query.dur) || 180)));
+  const windowSec = Math.max(30, Math.min(360, Math.floor(Number(req.query.dur) || 300)));
   const targetQuality = Number(req.query.q) || 0;
   const is720pProfile = targetQuality === 720;
 
@@ -1361,6 +1367,7 @@ app.get('/api/play-compat', async (req: Request, res: Response) => {
       '-t', String(windowSec),
       '-map', '0:v:0',
       '-map', '0:a:0?',
+      '-threads', '0',
       '-vf', vfScale,
       '-af', 'aresample=async=1',
       '-vsync', 'cfr',
@@ -1369,19 +1376,19 @@ app.get('/api/play-compat', async (req: Request, res: Response) => {
       '-tune', 'zerolatency',
       '-profile:v', 'main',
       '-level', is720pProfile ? '3.2' : '3.1',
-      '-crf', is720pProfile ? '24' : '28',
-      '-maxrate', is720pProfile ? '1600k' : '750k',
-      '-bufsize', is720pProfile ? '3200k' : '1200k',
+      '-crf', is720pProfile ? '25' : '28',
+      '-maxrate', is720pProfile ? '1250k' : '650k',
+      '-bufsize', is720pProfile ? '2500k' : '1300k',
       '-pix_fmt', 'yuv420p',
-      '-g', '24',
-      '-keyint_min', '24',
+      '-g', '48',
+      '-keyint_min', '48',
       '-sc_threshold', '0',
       '-c:a', 'aac',
       '-b:a', is720pProfile ? '96k' : '64k',
       '-ac', '2',
       '-avoid_negative_ts', 'make_zero',
       '-movflags', 'empty_moov+default_base_moof',
-      '-frag_duration', '500000',
+      '-frag_duration', '1000000',
       '-f', 'mp4',
       'pipe:1',
     );

@@ -64,22 +64,40 @@ function validateExternalUrlSyntax(rawUrl) {
   }
   return parsed;
 }
+var DNS_CACHE_TTL_MS = 6e4;
+var DNS_CACHE_MAX_ENTRIES = 256;
+var safeDnsCache = /* @__PURE__ */ new Map();
 async function assertSafeExternalUrl(rawUrl) {
   const parsed = validateExternalUrlSyntax(rawUrl);
   if (!parsed) {
     throw new Error("Blocked or invalid external URL.");
   }
-  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (net.isIP(host) === 0) {
+    const now = Date.now();
+    const cachedUntil = safeDnsCache.get(host);
+    if (cachedUntil && cachedUntil > now) {
+      return parsed;
+    }
     const records = await dns.lookup(host, { all: true, verbatim: true });
     if (!records.length) {
       throw new Error("Could not resolve target host.");
     }
     for (const rec of records) {
       if (isPrivateIpAddress(rec.address)) {
+        safeDnsCache.delete(host);
         throw new Error("Target host resolves to a restricted address.");
       }
     }
+    if (safeDnsCache.size >= DNS_CACHE_MAX_ENTRIES) {
+      for (const [k, exp] of safeDnsCache) {
+        if (exp <= now) safeDnsCache.delete(k);
+      }
+      if (safeDnsCache.size >= DNS_CACHE_MAX_ENTRIES) {
+        safeDnsCache.clear();
+      }
+    }
+    safeDnsCache.set(host, now + DNS_CACHE_TTL_MS);
   }
   return parsed;
 }
@@ -4259,6 +4277,13 @@ var FACEBOOK_HOSTNAMES = /* @__PURE__ */ new Set([
   "fb.watch",
   "www.fb.watch"
 ]);
+var BILIBILI_HOSTNAMES = /* @__PURE__ */ new Set([
+  "bili.im",
+  "www.bili.im",
+  "bilibili.tv",
+  "www.bilibili.tv",
+  "m.bilibili.tv"
+]);
 function isFacebookVideoUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return false;
   let parsed;
@@ -4271,6 +4296,418 @@ function isFacebookVideoUrl(rawUrl) {
   const host = parsed.hostname.toLowerCase();
   if (!FACEBOOK_HOSTNAMES.has(host)) return false;
   return parsed.pathname.length > 1 || parsed.searchParams.has("v");
+}
+function isBilibiliVideoUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  const host = parsed.hostname.toLowerCase();
+  if (!BILIBILI_HOSTNAMES.has(host)) return false;
+  return parsed.pathname.length > 1 || parsed.searchParams.has("aid") || parsed.searchParams.has("ep_id");
+}
+
+// server/bilibili.ts
+var BILI_BROWSER_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  Accept: "application/json, text/plain, */*",
+  "Accept-Language": "en-US,en;q=0.9",
+  Referer: "https://www.bilibili.tv/"
+};
+var BILI_REFERER = "https://www.bilibili.tv/";
+var ALLOWED_BILI_CDN_SUFFIXES = [
+  ".bilivideo.com",
+  ".akamaized.net",
+  ".bstarstatic.com",
+  ".hdslb.com",
+  ".bilibili.tv",
+  ".biliintl.com"
+];
+function escapeXml(value) {
+  return String(value || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function isAllowedBilibiliCdnUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  const parsed = validateExternalUrlSyntax(rawUrl);
+  if (!parsed || parsed.protocol !== "https:") return null;
+  const host = parsed.hostname.toLowerCase();
+  return ALLOWED_BILI_CDN_SUFFIXES.some((suffix) => host.endsWith(suffix)) ? parsed.toString() : null;
+}
+function pickPreferredBilibiliCdnUrl(resource) {
+  if (!resource) return null;
+  const candidates = [];
+  if (Array.isArray(resource.backup_url)) {
+    for (const u of resource.backup_url) {
+      if (typeof u === "string" && u.trim()) candidates.push(u.trim());
+    }
+  }
+  if (typeof resource.url === "string" && resource.url.trim()) {
+    candidates.push(resource.url.trim());
+  }
+  const validUrls = [];
+  for (const c of candidates) {
+    const safe = isAllowedBilibiliCdnUrl(c);
+    if (safe && !validUrls.includes(safe)) {
+      validUrls.push(safe);
+    }
+  }
+  if (validUrls.length === 0) return null;
+  const bilivideoFirst = validUrls.find((u) => {
+    try {
+      return new URL(u).hostname.toLowerCase().endsWith(".bilivideo.com");
+    } catch {
+      return false;
+    }
+  });
+  return bilivideoFirst || validUrls[0];
+}
+function parseBilibiliIdsFromUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const videoMatch = parsed.pathname.match(/\/video\/(\d{4,24})(?:\/|$)/i);
+  if (videoMatch?.[1]) {
+    return { aid: videoMatch[1] };
+  }
+  const playMatch = parsed.pathname.match(/\/play\/\d+\/(\d{2,24})(?:\/|$)/i);
+  if (playMatch?.[1]) {
+    return { epId: playMatch[1] };
+  }
+  const qAid = parsed.searchParams.get("aid");
+  if (qAid && /^\d{4,24}$/.test(qAid)) {
+    return { aid: qAid };
+  }
+  const qEp = parsed.searchParams.get("ep_id");
+  if (qEp && /^\d{2,24}$/.test(qEp)) {
+    return { epId: qEp };
+  }
+  return null;
+}
+function toProxiedM4sUrl(cdnUrl) {
+  const params = new URLSearchParams({
+    u: cdnUrl,
+    r: BILI_REFERER
+  });
+  return `/api/media-proxy?${params.toString()}`;
+}
+function isHevcCodec(codecs) {
+  const c = String(codecs || "").toLowerCase();
+  return c.startsWith("hvc1") || c.startsWith("hev1") || c.includes("hevc") || c.includes("265");
+}
+function rankVideoEntries(entries) {
+  return [...entries].filter((entry) => Boolean(pickPreferredBilibiliCdnUrl(entry.video_resource))).sort((a, b) => {
+    const aHevc = isHevcCodec(a.video_resource?.codecs) ? 1 : 0;
+    const bHevc = isHevcCodec(b.video_resource?.codecs) ? 1 : 0;
+    if (aHevc !== bHevc) return aHevc - bHevc;
+    const qA = Number(a.stream_info?.quality ?? a.video_resource?.quality ?? 0);
+    const qB = Number(b.stream_info?.quality ?? b.video_resource?.quality ?? 0);
+    return qB - qA;
+  });
+}
+function buildIdQueryParam(ids) {
+  if (ids.aid) return `aid=${encodeURIComponent(ids.aid)}`;
+  if (ids.epId) return `ep_id=${encodeURIComponent(ids.epId)}`;
+  throw new Error("Missing Bilibili video or episode ID.");
+}
+function normalizeByteRange(raw) {
+  const clean = String(raw || "").trim();
+  return /^\d+-\d+$/.test(clean) ? clean : null;
+}
+function selectBilibiliVideoAndAudio(playurl, targetQn) {
+  const ranked = rankVideoEntries(Array.isArray(playurl.video) ? playurl.video : []);
+  if (ranked.length === 0) {
+    throw new Error("Bilibili did not return any playable video streams for this link.");
+  }
+  let chosen = ranked[0];
+  if (targetQn && Number.isFinite(targetQn)) {
+    const exact = ranked.find(
+      (entry) => Number(entry.stream_info?.quality ?? entry.video_resource?.quality ?? 0) === targetQn
+    );
+    if (exact) chosen = exact;
+  }
+  const video = chosen.video_resource;
+  const videoUrl = pickPreferredBilibiliCdnUrl(video);
+  if (!videoUrl) {
+    throw new Error("No accessible Bilibili CDN URL returned for this video.");
+  }
+  const audios = Array.isArray(playurl.audio_resource) ? playurl.audio_resource : [];
+  const audio = audios.find((a) => Boolean(pickPreferredBilibiliCdnUrl(a))) || null;
+  const audioUrl = audio ? pickPreferredBilibiliCdnUrl(audio) : null;
+  const qualityNum = Number(chosen.stream_info?.quality ?? video.quality ?? 16);
+  const qualityLabel = String(chosen.stream_info?.desc_words || chosen.stream_info?.desc_text || "").trim() || (video.height ? `${Math.min(video.width || video.height, video.height)}P` : "SD");
+  return {
+    video,
+    videoUrl,
+    qualityLabel,
+    qualityNum,
+    isHevc: isHevcCodec(video.codecs),
+    audio,
+    audioUrl
+  };
+}
+function buildBilibiliMpdXml(playurl, targetQn) {
+  const selected = selectBilibiliVideoAndAudio(playurl, targetQn);
+  const v = selected.video;
+  const vInit = normalizeByteRange(v.segment_base?.range);
+  const vIdx = normalizeByteRange(v.segment_base?.index_range);
+  if (!vInit || !vIdx) {
+    throw new Error("Bilibili DASH video segment ranges are unavailable for this stream.");
+  }
+  const durationMs = Number(playurl.duration ?? v.duration ?? 0);
+  const durationSec = durationMs > 0 ? Math.max(1, durationMs / 1e3) : 60;
+  const isoDur = `PT${durationSec.toFixed(3)}S`;
+  const videoWidth = Math.max(64, Number(v.width || 640));
+  const videoHeight = Math.max(64, Number(v.height || 360));
+  const videoBandwidth = Math.max(64e3, Number(v.bandwidth || 35e4));
+  const videoCodecs = escapeXml(String(v.codecs || "avc1.64001E"));
+  const videoProxy = escapeXml(toProxiedM4sUrl(selected.videoUrl));
+  let audioSetXml = "";
+  if (selected.audio && selected.audioUrl) {
+    const a = selected.audio;
+    const aInit = normalizeByteRange(a.segment_base?.range);
+    const aIdx = normalizeByteRange(a.segment_base?.index_range);
+    if (aInit && aIdx) {
+      const audioBandwidth = Math.max(32e3, Number(a.bandwidth || 96e3));
+      const audioCodecs = escapeXml(String(a.codecs || "mp4a.40.2"));
+      const audioProxy = escapeXml(toProxiedM4sUrl(selected.audioUrl));
+      audioSetXml = `
+    <AdaptationSet id="2" contentType="audio" mimeType="audio/mp4" segmentAlignment="true">
+      <Representation id="audio-${escapeXml(String(a.quality || 30216))}" bandwidth="${audioBandwidth}" codecs="${audioCodecs}" audioSamplingRate="44100">
+        <BaseURL>${audioProxy}</BaseURL>
+        <SegmentBase indexRange="${aIdx}">
+          <Initialization range="${aInit}" />
+        </SegmentBase>
+      </Representation>
+    </AdaptationSet>`;
+    }
+  }
+  return `<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" mediaPresentationDuration="${isoDur}" minBufferTime="PT2.000S">
+  <Period id="0" duration="${isoDur}">
+    <AdaptationSet id="1" contentType="video" mimeType="video/mp4" segmentAlignment="true">
+      <Representation id="video-${selected.qualityNum}" bandwidth="${videoBandwidth}" width="${videoWidth}" height="${videoHeight}" codecs="${videoCodecs}">
+        <BaseURL>${videoProxy}</BaseURL>
+        <SegmentBase indexRange="${vIdx}">
+          <Initialization range="${vInit}" />
+        </SegmentBase>
+      </Representation>
+    </AdaptationSet>${audioSetXml}
+  </Period>
+</MPD>`;
+}
+async function followBilibiliUrlRedirects(rawUrl, fetchImpl = fetch, timeoutMs = 12e3) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!isBilibiliVideoUrl(trimmed)) {
+    throw new Error("Paste a valid bili.im or bilibili.tv video link.");
+  }
+  let currentUrl = trimmed;
+  const maxRedirects = 6;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (!isBilibiliVideoUrl(currentUrl)) {
+      throw new Error("Bilibili link redirected to an unsupported host.");
+    }
+    const directIds = parseBilibiliIdsFromUrl(currentUrl);
+    if (directIds) {
+      return { canonicalUrl: currentUrl, ids: directIds };
+    }
+    await assertSafeExternalUrl(currentUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetchImpl(currentUrl, {
+        method: "GET",
+        headers: BILI_BROWSER_HEADERS,
+        redirect: "manual",
+        signal: controller.signal
+      });
+      const location = response.headers.get("location");
+      await response.body?.cancel().catch(() => {
+      });
+      if (response.status >= 300 && response.status < 400 && location) {
+        const nextUrl = new URL(location, currentUrl).toString();
+        if (!isBilibiliVideoUrl(nextUrl)) {
+          throw new Error("Bilibili link redirected to an unsupported host.");
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+      throw new Error("Could not find a Bilibili video ID from this share link.");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error("Too many redirects from Bilibili short link.");
+}
+async function fetchBilibiliPlayurl(ids, fetchImpl = fetch, timeoutMs = 15e3) {
+  const candidates = [];
+  if (ids.aid) {
+    candidates.push(
+      `https://api.bilibili.tv/intl/gateway/web/playurl?s_locale=en_US&platform=web&aid=${encodeURIComponent(
+        ids.aid
+      )}&qn=80&type=0&device=wap&tf=0&spm_id=bstar-web.ugc-video-detail.0.0&from_spm_id=`
+    );
+  } else if (ids.epId) {
+    candidates.push(
+      `https://api.bilibili.tv/intl/gateway/web/v2/ogv/playurl?s_locale=en_US&platform=web&ep_id=${encodeURIComponent(
+        ids.epId
+      )}&qn=80&type=0&device=wap`,
+      `https://api.bilibili.tv/intl/gateway/web/playurl?s_locale=en_US&platform=web&ep_id=${encodeURIComponent(
+        ids.epId
+      )}&qn=80&type=0&device=wap`
+    );
+  } else {
+    throw new Error("Missing Bilibili video ID.");
+  }
+  let lastError = "Bilibili stream API did not return playback data.";
+  for (const apiUrl of candidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetchImpl(apiUrl, {
+        method: "GET",
+        headers: BILI_BROWSER_HEADERS,
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        lastError = `Bilibili API returned HTTP ${response.status}.`;
+        continue;
+      }
+      const json = await response.json();
+      if (json.code !== 0 || !json.data?.playurl) {
+        lastError = json.message || `Bilibili API returned code ${json.code ?? "unknown"}.`;
+        continue;
+      }
+      return json.data.playurl;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : lastError;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(lastError);
+}
+async function fetchBilibiliSubtitles(ids, fetchImpl = fetch) {
+  const episodeId = ids.epId || ids.aid;
+  if (!episodeId) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5e3);
+  try {
+    const url = `https://api.bilibili.tv/intl/gateway/web/v2/subtitle?s_locale=en_US&platform=web&episode_id=${encodeURIComponent(
+      episodeId
+    )}`;
+    const res = await fetchImpl(url, { headers: BILI_BROWSER_HEADERS, signal: controller.signal });
+    if (!res.ok) return [];
+    const json = await res.json();
+    const tracks = [];
+    const seen = /* @__PURE__ */ new Set();
+    const pushTrack = (id, label, lang, rawSubUrl) => {
+      if (!rawSubUrl || seen.has(rawSubUrl)) return;
+      if (!/\.(srt|vtt)(\?|$)/i.test(rawSubUrl)) return;
+      const safe = validateExternalUrlSyntax(rawSubUrl);
+      if (!safe) return;
+      seen.add(rawSubUrl);
+      tracks.push({
+        id,
+        label,
+        lang: lang || "en",
+        url: safe.toString(),
+        proxiedUrl: `/api/sub-proxy?u=${encodeURIComponent(safe.toString())}`,
+        format: safe.pathname.toLowerCase().endsWith(".vtt") ? "vtt" : "srt"
+      });
+    };
+    for (const s of json.data?.subtitles || []) {
+      if (s?.url) {
+        pushTrack(
+          `bili-sub-${s.key || tracks.length}`,
+          s.title || s.lang || "Subtitle",
+          s.key || "en",
+          s.url
+        );
+      }
+    }
+    for (const s of json.data?.video_subtitle || []) {
+      if (s?.srt?.url) {
+        pushTrack(
+          `bili-vsub-${s.lang_key || tracks.length}`,
+          s.lang || s.lang_key || "Subtitle",
+          s.lang_key || "en",
+          s.srt.url
+        );
+      }
+    }
+    return tracks;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function buildBilibiliStreamSources(ids, playurl) {
+  const ranked = rankVideoEntries(Array.isArray(playurl.video) ? playurl.video : []);
+  const idParam = buildIdQueryParam(ids);
+  const durationSec = Number(playurl.duration || 0) > 0 ? Math.round(Number(playurl.duration) / 1e3) : void 0;
+  const sources = [];
+  const seenKey = /* @__PURE__ */ new Set();
+  for (const entry of ranked) {
+    const v = entry.video_resource;
+    if (!v) continue;
+    const qn = Number(entry.stream_info?.quality ?? v.quality ?? 0);
+    if (!qn) continue;
+    const hevc = isHevcCodec(v.codecs);
+    const dedupeKey = `${qn}:${hevc ? "hevc" : "h264"}`;
+    if (seenKey.has(dedupeKey)) continue;
+    seenKey.add(dedupeKey);
+    const desc = String(entry.stream_info?.desc_words || entry.stream_info?.desc_text || "").trim() || (v.height ? `${Math.min(v.width || v.height, v.height)}P` : "SD");
+    const codecLabel = hevc ? "HEVC" : "H.264";
+    const mpdPath = `/api/bilibili/stream.mpd?${idParam}&qn=${qn}`;
+    const compatPath = `/api/bilibili/compat?${idParam}&qn=${qn}`;
+    sources.push({
+      id: `bili-${ids.aid || ids.epId}-${qn}-${hevc ? "hevc" : "h264"}`,
+      label: `Bilibili ${desc} (${codecLabel})`,
+      url: mpdPath,
+      proxiedUrl: mpdPath,
+      compatUrl: compatPath,
+      quality: desc,
+      codec: codecLabel,
+      isHls: false,
+      isDash: true,
+      hasCookie: false,
+      durationSec,
+      hostLabel: "bilibili.tv"
+    });
+  }
+  return sources;
+}
+async function resolveBilibiliVideo(rawUrl, fetchImpl = fetch, timeoutMs = 15e3) {
+  const { canonicalUrl, ids } = await followBilibiliUrlRedirects(rawUrl, fetchImpl, timeoutMs);
+  const [playurl, subtitles] = await Promise.all([
+    fetchBilibiliPlayurl(ids, fetchImpl, timeoutMs),
+    fetchBilibiliSubtitles(ids, fetchImpl)
+  ]);
+  const sources = buildBilibiliStreamSources(ids, playurl);
+  if (sources.length === 0) {
+    throw new Error("No playable streams returned by Bilibili for this link.");
+  }
+  const labelId = ids.aid || ids.epId || "Video";
+  return {
+    resolved: {
+      provider: "bilibili",
+      title: `Bilibili ${ids.epId ? `Episode ${labelId}` : `Video ${labelId}`}`,
+      poster: "",
+      canonicalUrl,
+      ids,
+      sources,
+      subtitles
+    },
+    playurl
+  };
 }
 
 // server/facebook.ts
@@ -4592,6 +5029,25 @@ async function resolveCustomLinkMetadata(rawUrl, safeFetch) {
       };
     }
   }
+  if (isBilibiliVideoUrl(normalizedUrl)) {
+    try {
+      const { resolved } = await resolveBilibiliVideo(normalizedUrl);
+      return {
+        title: cleanText(resolved.title, MAX_TITLE_LEN),
+        bannerUrl: "",
+        poster: "",
+        isFacebook: false
+      };
+    } catch (err) {
+      return {
+        title: "",
+        bannerUrl: "",
+        poster: "",
+        isFacebook: false,
+        warning: err instanceof Error ? err.message : "Could not inspect Bilibili link."
+      };
+    }
+  }
   try {
     const { response, finalUrl } = await safeFetch(normalizedUrl, PREVIEW_HEADERS, 6500, 4);
     if (!response.ok) {
@@ -4680,6 +5136,7 @@ function sanitizeStoredRecord(raw) {
 }
 function deriveFallbackTitle(videoUrl) {
   if (isFacebookVideoUrl(videoUrl)) return "Facebook Video";
+  if (isBilibiliVideoUrl(videoUrl)) return "Bilibili Video";
   try {
     const parsed = new URL(videoUrl);
     const tail = parsed.pathname.split("/").filter(Boolean).pop() || "";
@@ -4802,7 +5259,7 @@ var CustomCatalogStore = class {
         customUrl: videoUrl,
         customSubtitleUrl: subtitleUrl,
         catalogCategory: cleanCat,
-        runtime: isFacebookVideoUrl(videoUrl) ? "Facebook" : "Direct Link",
+        runtime: isFacebookVideoUrl(videoUrl) ? "Facebook" : isBilibiliVideoUrl(videoUrl) ? "Bilibili" : "Direct Link",
         addedByName,
         createdAtMs: nowMs
       };
@@ -5591,36 +6048,246 @@ app.get("/api/sub-proxy", async (req, res) => {
     res.status(502).send("Failed to load subtitle track");
   }
 });
-var FB_RESOLVE_CACHE_TTL_MS = 10 * 6e4;
+var VIDEO_RESOLVE_CACHE_TTL_MS = 5 * 6e4;
 var fbResolveCache = /* @__PURE__ */ new Map();
+var biliResolveCache = /* @__PURE__ */ new Map();
+var biliPlayurlCache = /* @__PURE__ */ new Map();
+function biliCacheKey(ids) {
+  return ids.aid ? `aid:${ids.aid}` : `ep:${ids.epId || ""}`;
+}
+async function getCachedBilibiliPlayurl(ids) {
+  const key = biliCacheKey(ids);
+  const now = Date.now();
+  const cached = biliPlayurlCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.data;
+  }
+  const data = await fetchBilibiliPlayurl(ids);
+  const expireAtMs = Number(data.expire_at || 0) * 1e3;
+  const maxTtl = expireAtMs > now + 15e3 ? Math.min(VIDEO_RESOLVE_CACHE_TTL_MS, expireAtMs - now - 1e4) : VIDEO_RESOLVE_CACHE_TTL_MS;
+  if (biliPlayurlCache.size > 100) biliPlayurlCache.clear();
+  biliPlayurlCache.set(key, { data, expiresAt: now + Math.max(15e3, maxTtl) });
+  return data;
+}
+function parseBilibiliQueryIds(req) {
+  const aid = typeof req.query.aid === "string" ? req.query.aid.trim() : "";
+  const epId = typeof req.query.ep_id === "string" ? req.query.ep_id.trim() : "";
+  if (aid && /^\d{4,24}$/.test(aid)) return { aid };
+  if (epId && /^\d{2,24}$/.test(epId)) return { epId };
+  return null;
+}
 app.get("/api/video/resolve", async (req, res) => {
   const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
-  if (!isFacebookVideoUrl(rawUrl)) {
+  const isFb = isFacebookVideoUrl(rawUrl);
+  const isBili = !isFb && isBilibiliVideoUrl(rawUrl);
+  if (!isFb && !isBili) {
     res.status(400).json({
       ok: false,
-      error: "Unsupported link. Paste a direct .mp4/.m3u8 URL or a public Facebook video/reel/share link."
+      error: "Unsupported link. Paste a direct .mp4/.m3u8 URL, a public Facebook link, or a Bilibili (bili.im / bilibili.tv) link."
     });
     return;
   }
   const now = Date.now();
-  const cached = fbResolveCache.get(rawUrl);
-  if (cached && cached.expiresAt > now) {
-    res.json({ ok: true, ...cached.data, cached: true });
+  if (isFb) {
+    const cached = fbResolveCache.get(rawUrl);
+    if (cached && cached.expiresAt > now) {
+      res.json({ ok: true, ...cached.data, cached: true });
+      return;
+    }
+    try {
+      const resolved = await resolveFacebookVideo(rawUrl);
+      if (fbResolveCache.size > 100) {
+        for (const [k, v] of fbResolveCache) {
+          if (v.expiresAt <= now) fbResolveCache.delete(k);
+        }
+        if (fbResolveCache.size > 100) fbResolveCache.clear();
+      }
+      fbResolveCache.set(rawUrl, { data: resolved, expiresAt: now + VIDEO_RESOLVE_CACHE_TTL_MS });
+      res.json({ ok: true, ...resolved, cached: false });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not resolve Facebook video.";
+      res.status(502).json({ ok: false, error: msg });
+    }
+    return;
+  }
+  const cachedBili = biliResolveCache.get(rawUrl);
+  if (cachedBili && cachedBili.expiresAt > now) {
+    res.json({ ok: true, ...cachedBili.data, cached: true });
     return;
   }
   try {
-    const resolved = await resolveFacebookVideo(rawUrl);
-    if (fbResolveCache.size > 100) {
-      for (const [k, v] of fbResolveCache) {
-        if (v.expiresAt <= now) fbResolveCache.delete(k);
-      }
-      if (fbResolveCache.size > 100) fbResolveCache.clear();
-    }
-    fbResolveCache.set(rawUrl, { data: resolved, expiresAt: now + FB_RESOLVE_CACHE_TTL_MS });
+    const { resolved, playurl } = await resolveBilibiliVideo(rawUrl);
+    const expireAtMs = Number(playurl.expire_at || 0) * 1e3;
+    const ttl = expireAtMs > now + 15e3 ? Math.min(VIDEO_RESOLVE_CACHE_TTL_MS, expireAtMs - now - 1e4) : VIDEO_RESOLVE_CACHE_TTL_MS;
+    if (biliResolveCache.size > 100) biliResolveCache.clear();
+    if (biliPlayurlCache.size > 100) biliPlayurlCache.clear();
+    biliResolveCache.set(rawUrl, { data: resolved, expiresAt: now + Math.max(15e3, ttl) });
+    biliPlayurlCache.set(biliCacheKey(resolved.ids), { data: playurl, expiresAt: now + Math.max(15e3, ttl) });
     res.json({ ok: true, ...resolved, cached: false });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Could not resolve Facebook video.";
+    const msg = err instanceof Error ? err.message : "Could not resolve Bilibili video.";
     res.status(502).json({ ok: false, error: msg });
+  }
+});
+app.get("/api/bilibili/stream.mpd", async (req, res) => {
+  const ids = parseBilibiliQueryIds(req);
+  if (!ids) {
+    res.status(400).send("Invalid Bilibili video or episode ID.");
+    return;
+  }
+  const qnParam = Number(req.query.qn);
+  const targetQn = Number.isFinite(qnParam) && qnParam > 0 ? Math.floor(qnParam) : void 0;
+  try {
+    const playurl = await getCachedBilibiliPlayurl(ids);
+    const xml = buildBilibiliMpdXml(playurl, targetQn);
+    res.setHeader("Content-Type", "application/dash+xml; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.send(xml);
+  } catch (err) {
+    res.status(502).send(err instanceof Error ? err.message : "Could not generate Bilibili DASH manifest.");
+  }
+});
+app.get("/api/bilibili/compat", async (req, res) => {
+  const ids = parseBilibiliQueryIds(req);
+  if (!ids) {
+    res.status(400).json({ ok: false, error: "Invalid Bilibili video or episode ID." });
+    return;
+  }
+  const qnParam = Number(req.query.qn);
+  const targetQn = Number.isFinite(qnParam) && qnParam > 0 ? Math.floor(qnParam) : void 0;
+  const rawStart = Number(req.query.ss) || 0;
+  const startSec = Number.isFinite(rawStart) ? Math.max(0, Math.min(8 * 3600, Math.round(rawStart * 100) / 100)) : 0;
+  const windowSec = Math.max(30, Math.min(360, Math.floor(Number(req.query.dur) || 300)));
+  try {
+    const playurl = await getCachedBilibiliPlayurl(ids);
+    const selected = selectBilibiliVideoAndAudio(playurl, targetQn);
+    const safeVideoUrl = await assertSafeExternalUrl(selected.videoUrl);
+    const safeAudioUrl = selected.audioUrl ? await assertSafeExternalUrl(selected.audioUrl) : null;
+    const { spawn } = await import("node:child_process");
+    const biliHeaders = "Referer: https://www.bilibili.tv/\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n";
+    const args = ["-loglevel", "error"];
+    const addInputArgs = (urlStr) => {
+      args.push(
+        "-reconnect",
+        "1",
+        "-reconnect_streamed",
+        "1",
+        "-reconnect_on_network_error",
+        "1",
+        "-reconnect_delay_max",
+        "2",
+        "-rw_timeout",
+        "15000000",
+        "-headers",
+        biliHeaders
+      );
+      if (startSec > 0) {
+        args.push("-ss", startSec.toFixed(2));
+      }
+      args.push("-i", urlStr);
+    };
+    addInputArgs(safeVideoUrl.toString());
+    if (safeAudioUrl) {
+      addInputArgs(safeAudioUrl.toString());
+    }
+    args.push("-t", String(windowSec), "-map", "0:v:0");
+    if (safeAudioUrl) {
+      args.push("-map", "1:a:0?");
+    } else {
+      args.push("-map", "0:a:0?");
+    }
+    if (selected.isHevc) {
+      args.push(
+        "-vf",
+        "scale='min(720,iw)':-2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-tune",
+        "zerolatency",
+        "-profile:v",
+        "main",
+        "-crf",
+        "26",
+        "-pix_fmt",
+        "yuv420p"
+      );
+    } else {
+      args.push("-c:v", "copy");
+    }
+    args.push(
+      "-c:a",
+      safeAudioUrl ? "copy" : "aac",
+      "-avoid_negative_ts",
+      "make_zero",
+      "-movflags",
+      "empty_moov+default_base_moof",
+      "-frag_duration",
+      "1000000",
+      "-f",
+      "mp4",
+      "pipe:1"
+    );
+    const ff = spawn("ffmpeg", args, { shell: false, stdio: ["ignore", "pipe", "pipe"] });
+    let closed = false;
+    let firstChunkSent = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      try {
+        ff.kill("SIGKILL");
+      } catch {
+      }
+    };
+    res.on("close", () => {
+      if (!res.writableEnded) cleanup();
+    });
+    ff.stdout.on("data", (chunk) => {
+      if (closed) return;
+      if (!firstChunkSent) {
+        firstChunkSent = true;
+        res.status(200);
+        res.setHeader("Content-Type", "video/mp4");
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("X-Accel-Buffering", "no");
+      }
+      if (!res.write(chunk)) {
+        ff.stdout.pause();
+        res.once("drain", () => {
+          if (!closed) ff.stdout.resume();
+        });
+      }
+    });
+    ff.stdout.on("end", () => {
+      if (!closed && !res.writableEnded) {
+        if (!firstChunkSent) {
+          res.status(502).json({ ok: false, error: "Bilibili stream produced no data." });
+        } else {
+          res.end();
+        }
+      }
+    });
+    ff.on("error", () => {
+      cleanup();
+      if (!res.headersSent) {
+        res.status(502).json({ ok: false, error: "Bilibili muxer unavailable." });
+      } else {
+        res.end();
+      }
+    });
+    ff.on("close", () => {
+      if (!firstChunkSent && !res.headersSent) {
+        res.status(502).json({ ok: false, error: "Unable to mux this Bilibili stream." });
+      }
+    });
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not load Bilibili stream."
+      });
+    }
   }
 });
 app.get("/api/media-proxy", async (req, res) => {
@@ -5665,7 +6332,7 @@ app.get("/api/media-proxy", async (req, res) => {
         headers.Origin = validReferer.origin;
       }
     }
-    const MAX_PROXY_CHUNK_BYTES = 4 * 1024 * 1024;
+    const MAX_PROXY_CHUNK_BYTES = 8 * 1024 * 1024;
     const range = req.headers.range;
     if (typeof range === "string") {
       const m = range.match(/^bytes=(\d+)-(\d*)$/i);
@@ -5724,7 +6391,8 @@ app.get("/api/media-proxy", async (req, res) => {
     if (acceptRanges) res.setHeader("Accept-Ranges", acceptRanges);
     if (contentLength) res.setHeader("Content-Length", contentLength);
     if (contentRange) res.setHeader("Content-Range", contentRange);
-    res.setHeader("Cache-Control", "no-store");
+    const isCacheableSegment = cleanPath.endsWith(".ts") || cleanPath.endsWith(".m4s") || cleanPath.endsWith(".mp4") || cleanPath.endsWith(".m4v") || cleanPath.endsWith(".webm");
+    res.setHeader("Cache-Control", isCacheableSegment ? "private, max-age=120" : "no-store");
     res.setHeader("X-Accel-Buffering", "no");
     if (!response.body) {
       res.end();
@@ -5758,7 +6426,7 @@ app.get("/api/play-compat", async (req, res) => {
   const refererHeader = typeof req.query.r === "string" ? req.query.r.slice(0, 512) : "";
   const rawStart = Number(req.query.ss) || 0;
   const startSec = Number.isFinite(rawStart) ? Math.max(0, Math.min(8 * 3600, Math.round(rawStart * 100) / 100)) : 0;
-  const windowSec = Math.max(30, Math.min(240, Math.floor(Number(req.query.dur) || 180)));
+  const windowSec = Math.max(30, Math.min(360, Math.floor(Number(req.query.dur) || 300)));
   const targetQuality = Number(req.query.q) || 0;
   const is720pProfile = targetQuality === 720;
   try {
@@ -5820,6 +6488,8 @@ Origin: ${validReferer.origin}\r
       "0:v:0",
       "-map",
       "0:a:0?",
+      "-threads",
+      "0",
       "-vf",
       vfScale,
       "-af",
@@ -5837,17 +6507,17 @@ Origin: ${validReferer.origin}\r
       "-level",
       is720pProfile ? "3.2" : "3.1",
       "-crf",
-      is720pProfile ? "24" : "28",
+      is720pProfile ? "25" : "28",
       "-maxrate",
-      is720pProfile ? "1600k" : "750k",
+      is720pProfile ? "1250k" : "650k",
       "-bufsize",
-      is720pProfile ? "3200k" : "1200k",
+      is720pProfile ? "2500k" : "1300k",
       "-pix_fmt",
       "yuv420p",
       "-g",
-      "24",
+      "48",
       "-keyint_min",
-      "24",
+      "48",
       "-sc_threshold",
       "0",
       "-c:a",
@@ -5861,7 +6531,7 @@ Origin: ${validReferer.origin}\r
       "-movflags",
       "empty_moov+default_base_moof",
       "-frag_duration",
-      "500000",
+      "1000000",
       "-f",
       "mp4",
       "pipe:1"

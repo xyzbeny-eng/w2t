@@ -66,6 +66,10 @@ export function validateExternalUrlSyntax(rawUrl: string): URL | null {
   return parsed;
 }
 
+const DNS_CACHE_TTL_MS = 60_000;
+const DNS_CACHE_MAX_ENTRIES = 256;
+const safeDnsCache = new Map<string, number>();
+
 /**
  * Validates both syntax and resolved DNS addresses to block requests aimed at
  * loopback, link-local metadata, or internal RFC1918 networks.
@@ -76,17 +80,34 @@ export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
     throw new Error('Blocked or invalid external URL.');
   }
 
-  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (net.isIP(host) === 0) {
+    const now = Date.now();
+    const cachedUntil = safeDnsCache.get(host);
+    if (cachedUntil && cachedUntil > now) {
+      return parsed;
+    }
+
     const records = await dns.lookup(host, { all: true, verbatim: true });
     if (!records.length) {
       throw new Error('Could not resolve target host.');
     }
     for (const rec of records) {
       if (isPrivateIpAddress(rec.address)) {
+        safeDnsCache.delete(host);
         throw new Error('Target host resolves to a restricted address.');
       }
     }
+
+    if (safeDnsCache.size >= DNS_CACHE_MAX_ENTRIES) {
+      for (const [k, exp] of safeDnsCache) {
+        if (exp <= now) safeDnsCache.delete(k);
+      }
+      if (safeDnsCache.size >= DNS_CACHE_MAX_ENTRIES) {
+        safeDnsCache.clear();
+      }
+    }
+    safeDnsCache.set(host, now + DNS_CACHE_TTL_MS);
   }
 
   return parsed;

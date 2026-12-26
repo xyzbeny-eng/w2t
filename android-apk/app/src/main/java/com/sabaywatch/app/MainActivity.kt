@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -237,6 +238,8 @@ class MainActivity : AppCompatActivity() {
             setSupportMultipleWindows(false)
         }
 
+        webView.addJavascriptInterface(OrientationBridge(), "SabayWatchNative")
+
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
@@ -311,7 +314,6 @@ class MainActivity : AppCompatActivity() {
                 fullscreenContainer.visibility = View.VISIBLE
                 webView.visibility = View.GONE
                 setImmersiveMode(true)
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
 
             override fun onHideCustomView() {
@@ -408,6 +410,27 @@ class MainActivity : AppCompatActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
+    private inner class OrientationBridge {
+        @JavascriptInterface
+        fun setOrientation(mode: String?) {
+            val target = when (mode?.lowercase()) {
+                "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                "auto" -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                else -> return
+            }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                val currentHost = webView.url?.let { Uri.parse(it).host?.lowercase() }.orEmpty()
+                val primary = appHost
+                val trusted = (primary != null && (currentHost == primary || currentHost.endsWith(".$primary"))) ||
+                    currentHost.endsWith(".run.app")
+                if (!trusted) return@post
+                requestedOrientation = target
+            }
+        }
+    }
+
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -447,6 +470,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         exitCustomFullscreen()
+        webView.removeJavascriptInterface("SabayWatchNative")
         webView.destroy()
         super.onDestroy()
     }

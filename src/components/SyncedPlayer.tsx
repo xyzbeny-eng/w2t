@@ -214,7 +214,7 @@ export function SyncedPlayer({
       const base = cleanSs
         ? `${activeSource.compatUrl}&ss=${cleanSs}`
         : activeSource.compatUrl;
-      return `${base}&dur=180`;
+      return `${base}&dur=300`;
     }
     return useProxy ? activeSource.proxiedUrl : activeSource.url;
   }, [activeSource, useProxy, usingCompat, compatBaseSec]);
@@ -403,21 +403,43 @@ export function SyncedPlayer({
     setIsBuffering(true);
 
     if (isHls && Hls.isSupported()) {
+      let networkRecoveries = 0;
+      let mediaRecoveries = 0;
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
         backBufferLength: 60,
-        maxBufferLength: 24,
+        maxBufferLength: 45,
+        maxMaxBufferLength: 90,
+        maxBufferHole: 0.8,
+        nudgeOffset: 0.2,
+        nudgeMaxRetry: 5,
+        startFragPrefetch: true,
+        progressive: true,
+        fragLoadingMaxRetry: 6,
+        fragLoadingRetryDelay: 800,
+        manifestLoadingMaxRetry: 4,
+        levelLoadingMaxRetry: 4,
+        abrEwmaDefaultEstimate: 1_200_000,
       });
       hlsRef.current = hls;
       hls.loadSource(activeUrl);
       hls.attachMedia(video);
       hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (data.fatal) {
-          hls.destroy();
-          hlsRef.current = null;
-          tryFailoverMirror('This HLS stream mirror stopped responding.');
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveries < 2) {
+          networkRecoveries += 1;
+          hls.startLoad();
+          return;
         }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
+          mediaRecoveries += 1;
+          hls.recoverMediaError();
+          return;
+        }
+        hls.destroy();
+        hlsRef.current = null;
+        tryFailoverMirror('This HLS stream mirror stopped responding.');
       });
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         setIsBuffering(false);
@@ -428,15 +450,28 @@ export function SyncedPlayer({
     } else if (isDash && canPlayDashSource(activeSource)) {
       const player = MediaPlayer().create();
       dashRef.current = player;
+      const isLiveStream = Boolean(activeSource.isLive);
       player.updateSettings({
         debug: { logLevel: 0 },
         streaming: {
           buffer: {
             fastSwitchEnabled: true,
-            bufferTimeAtTopQuality: 10,
-            bufferTimeAtTopQualityLongForm: 14,
-            bufferToKeep: 16,
-            initialBufferLevel: 2,
+            bufferTimeAtTopQuality: isLiveStream ? 16 : 28,
+            bufferTimeAtTopQualityLongForm: isLiveStream ? 20 : 45,
+            bufferTimeDefault: isLiveStream ? 12 : 22,
+            bufferToKeep: isLiveStream ? 16 : 30,
+            initialBufferLevel: isLiveStream ? 2 : 4,
+            stallThreshold: 0.5,
+          },
+          retryAttempts: {
+            MPD: 4,
+            MediaSegment: 5,
+            InitializationSegment: 4,
+          },
+          retryIntervals: {
+            MPD: 600,
+            MediaSegment: 600,
+            InitializationSegment: 600,
           },
           gaps: {
             jumpGaps: true,
@@ -448,7 +483,6 @@ export function SyncedPlayer({
           },
         },
       });
-      const isLiveStream = Boolean(activeSource.isLive);
       const seedSec =
         !isLiveStream && playback
           ? Math.max(0, computeExpectedTime(playback, getServerNowMs(), activeSource.durationSec))
@@ -517,13 +551,14 @@ export function SyncedPlayer({
         return;
       }
       if (noVideoTimerRef.current) return;
+      // Allow mobile hardware H.264 decoders time to output the first frame before falling back to FFmpeg transcoding
       noVideoTimerRef.current = window.setTimeout(() => {
         noVideoTimerRef.current = null;
         const v = videoRef.current;
         if (v && v.readyState >= 2 && v.videoWidth === 0 && v.videoHeight === 0 && !usingCompat) {
           tryFailoverMirror('This device cannot decode the video track on this mirror.');
         }
-      }, 120);
+      }, 1800);
     },
     [usingCompat, activeSource?.compatUrl, tryFailoverMirror],
   );
@@ -554,8 +589,8 @@ export function SyncedPlayer({
         const drift = expected - effectiveTime;
         const absDrift = Math.abs(drift);
 
-        if (!inSeekGrace && !isBufferingRef.current && video.readyState >= 1) {
-          if (absDrift > 18 || (!playback.isPlaying && absDrift > 5)) {
+        if (!isHost && !inSeekGrace && !isBufferingRef.current && video.readyState >= 1) {
+          if (absDrift > 35 || (!playback.isPlaying && absDrift > 8)) {
             updateCompatBase(expected);
             return;
           }
@@ -608,7 +643,7 @@ export function SyncedPlayer({
     syncNow();
     const timer = window.setInterval(syncNow, 750);
     return () => window.clearInterval(timer);
-  }, [playback, activeUrl, usingCompat, compatBaseSec, activeSource?.durationSec, getServerNowMs, tryPlayVideo, updateCompatBase]);
+  }, [playback, activeUrl, usingCompat, compatBaseSec, activeSource?.durationSec, isHost, getServerNowMs, tryPlayVideo, updateCompatBase]);
 
   // Host live timestamp heartbeat every 2.5s so joiners stay tightly locked around host's real position
   useEffect(() => {
@@ -638,6 +673,40 @@ export function SyncedPlayer({
     const timer = window.setInterval(sendTick, 15_000);
     return () => window.clearInterval(timer);
   }, [activeUrl, usingCompat, compatBaseSec, onWatchHeartbeat]);
+
+  // Stall watchdog: gently nudge HLS or fail over if playback stays completely frozen while buffering
+  useEffect(() => {
+    if (!activeUrl || playerError || autoplayBlocked || !isBuffering) return;
+    let lastTime = videoRef.current?.currentTime || 0;
+    let stuckMs = 0;
+    let nudged = false;
+    const interval = window.setInterval(() => {
+      const video = videoRef.current;
+      if (!video || video.paused || video.ended || autoplayBlockedRef.current || playerErrorRef.current) {
+        stuckMs = 0;
+        return;
+      }
+      const nowTime = video.currentTime || 0;
+      if (Math.abs(nowTime - lastTime) > 0.05) {
+        lastTime = nowTime;
+        stuckMs = 0;
+        nudged = false;
+        setIsBuffering(false);
+        return;
+      }
+      stuckMs += 1500;
+      if (!nudged && stuckMs >= 6000) {
+        nudged = true;
+        if (hlsRef.current) {
+          hlsRef.current.startLoad();
+        }
+      } else if (stuckMs >= 15000 && sources.length > 1) {
+        stuckMs = 0;
+        tryFailoverMirror('Stream stalled while buffering. Switching mirror…');
+      }
+    }, 1500);
+    return () => window.clearInterval(interval);
+  }, [activeUrl, isBuffering, playerError, autoplayBlocked, sources.length, tryFailoverMirror]);
 
   // High-frequency (~60fps) subtitle clock loop so captions track spoken dialogue cleanly instead of waiting on ~250-500ms HTML5 timeupdate events
   useEffect(() => {
@@ -709,6 +778,10 @@ export function SyncedPlayer({
 
   const unlockOrientation = useCallback(() => {
     try {
+      const nativeBridge = (window as Window & {
+        SabayWatchNative?: { setOrientation?: (mode: string) => void };
+      }).SabayWatchNative;
+      nativeBridge?.setOrientation?.('auto');
       if (screen.orientation && typeof screen.orientation.unlock === 'function') {
         screen.orientation.unlock();
       }
@@ -756,10 +829,12 @@ export function SyncedPlayer({
 
     document.addEventListener('fullscreenchange', onFs);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onOrientationChange);
     screen.orientation?.addEventListener?.('change', onOrientationChange);
     return () => {
       document.removeEventListener('fullscreenchange', onFs);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onOrientationChange);
       screen.orientation?.removeEventListener?.('change', onOrientationChange);
     };
   }, [miniChatOpen, isPseudoFullscreen, unlockOrientation]);
@@ -867,6 +942,10 @@ export function SyncedPlayer({
     setOrientationMode(mode);
     pokeControls();
     try {
+      const nativeBridge = (window as Window & {
+        SabayWatchNative?: { setOrientation?: (nextMode: string) => void };
+      }).SabayWatchNative;
+      nativeBridge?.setOrientation?.(mode);
       if (screen.orientation && typeof screen.orientation.lock === 'function') {
         await screen.orientation.lock(mode === 'portrait' ? 'portrait-primary' : 'landscape-primary');
       }
@@ -1082,7 +1161,14 @@ export function SyncedPlayer({
           if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
           setShowControls(true);
         }}
-        onWaiting={() => setIsBuffering(true)}
+        onWaiting={(e) => {
+          if (!e.currentTarget.ended) setIsBuffering(true);
+        }}
+        onStalled={() => {
+          if (hlsRef.current) {
+            hlsRef.current.startLoad();
+          }
+        }}
         onPlaying={(e) => {
           setIsPlayingLocal(true);
           setIsBuffering(false);
@@ -1107,6 +1193,9 @@ export function SyncedPlayer({
           if (playback?.isPlaying && e.currentTarget.paused && !autoplayBlockedRef.current) {
             tryPlayVideo(e.currentTarget, true);
           }
+        }}
+        onCanPlayThrough={() => {
+          setIsBuffering(false);
         }}
         onTimeUpdate={(e) => {
           if (!isSeekingLocalRef.current) {
@@ -1149,7 +1238,7 @@ export function SyncedPlayer({
         }}
         onEnded={(e) => {
           if (usingCompat) {
-            const played = Math.max(1, e.currentTarget.currentTime || 180);
+            const played = Math.max(1, e.currentTarget.currentTime || 300);
             const nextStart = compatBaseSec + played;
             const totalDur = displayDuration || 0;
             if (!totalDur || nextStart < totalDur - 2) {
