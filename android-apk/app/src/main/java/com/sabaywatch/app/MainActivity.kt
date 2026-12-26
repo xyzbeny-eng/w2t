@@ -599,13 +599,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && (customView != null || pipEligible)) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                try {
-                    buildPipParams()?.let { enterPictureInPictureMode(it) }
-                } catch (_: Exception) {
-                    // Ignore if PiP is blocked by device settings
-                }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                buildPipParams()?.let { enterPictureInPictureMode(it) }
+            } catch (_: Exception) {
+                // Ignore if PiP is blocked by device settings
             }
         }
     }
