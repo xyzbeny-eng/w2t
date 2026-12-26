@@ -581,7 +581,7 @@ class MainActivity : AppCompatActivity() {
         }
         builder.setAspectRatio(ratio)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(customView != null || pipEligible)
+            builder.setAutoEnterEnabled(false)
             builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
