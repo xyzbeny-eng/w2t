@@ -2,24 +2,29 @@ package com.sabaywatch.app
 
 import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.util.Rational
 import android.os.Handler
 import android.os.Looper
+import android.text.InputFilter
+import android.text.InputType
+import android.util.Rational
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -27,12 +32,15 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
@@ -40,6 +48,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.security.SecureRandom
 
 class MainActivity : AppCompatActivity() {
@@ -53,6 +62,21 @@ class MainActivity : AppCompatActivity() {
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var nicknameDialog: AlertDialog? = null
+    private var nicknameCheckCompleted = false
+
+    private val fileChooserLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val callback = filePathCallback ?: return@registerForActivityResult
+            filePathCallback = null
+            val uris = if (result.resultCode == RESULT_OK) {
+                WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            } else {
+                null
+            }
+            callback.onReceiveValue(uris)
+        }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var splashDismissed = false
@@ -66,6 +90,14 @@ class MainActivity : AppCompatActivity() {
 
     private val appUrl: String = BuildConfig.APP_URL
     private val appHost: String? by lazy { Uri.parse(appUrl).host?.lowercase() }
+    private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+
+    companion object {
+        private const val PREFS_NAME = "sabaywatch_prefs"
+        private const val PREF_NICKNAME = "nickname"
+        private const val PREF_NICKNAME_SET = "nickname_set"
+        private const val MAX_NICKNAME_LEN = 28
+    }
 
     private val splashTimeoutRunnable = Runnable {
         if (!splashDismissed) {
@@ -346,7 +378,235 @@ class MainActivity : AppCompatActivity() {
                 exitCustomFullscreen()
                 updatePipParams()
             }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                filePathCallback?.onReceiveValue(null)
+                filePathCallback = callback
+                val intent = try {
+                    fileChooserParams?.createIntent()
+                } catch (_: Exception) {
+                    null
+                } ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                }
+                return try {
+                    fileChooserLauncher.launch(intent)
+                    true
+                } catch (_: Exception) {
+                    filePathCallback?.onReceiveValue(null)
+                    filePathCallback = null
+                    false
+                }
+            }
         }
+    }
+
+    private fun isTrustedUrl(rawUrl: String?): Boolean {
+        val host = rawUrl?.let { Uri.parse(it).host?.lowercase() }.orEmpty()
+        val primary = appHost
+        return (primary != null && (host == primary || host.endsWith(".$primary"))) ||
+            host.endsWith(".run.app")
+    }
+
+    private fun checkNativeNicknamePopup() {
+        if (nicknameCheckCompleted || isFinishing || isDestroyed) return
+        val currentUrl = webView.url ?: return
+        if (!isTrustedUrl(currentUrl)) return
+        val uri = Uri.parse(currentUrl)
+        if (uri.getQueryParameter("app_auth") == "1") return
+
+        nicknameCheckCompleted = true
+        val nativeSavedName = prefs.getString(PREF_NICKNAME, "").orEmpty().trim()
+        val nativeIsSet = prefs.getBoolean(PREF_NICKNAME_SET, false)
+
+        val script = """
+            (function(){
+              try {
+                return JSON.stringify({
+                  hasWebModal: !!window.__sabayWatchHasProfileModal,
+                  profileSet: localStorage.getItem('sabaywatch_profile_set') === '1',
+                  savedName: (localStorage.getItem('sabaywatch_name') || '').trim()
+                });
+              } catch (e) {
+                return JSON.stringify({ hasWebModal: false, profileSet: false, savedName: '' });
+              }
+            })();
+        """.trimIndent()
+
+        webView.evaluateJavascript(script) { raw ->
+            if (isFinishing || isDestroyed) return@evaluateJavascript
+            val obj = try {
+                val decoded = JSONTokener(raw ?: "{}").nextValue() as? String ?: "{}"
+                JSONObject(decoded)
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            val hasWebModal = obj.optBoolean("hasWebModal", false)
+            val profileSet = obj.optBoolean("profileSet", false)
+            val webSavedName = obj.optString("savedName", "").trim()
+
+            if (profileSet || webSavedName.isNotEmpty()) {
+                val toStore = webSavedName.ifEmpty { nativeSavedName }.take(MAX_NICKNAME_LEN)
+                prefs.edit().apply {
+                    if (toStore.isNotEmpty()) putString(PREF_NICKNAME, toStore)
+                    putBoolean(PREF_NICKNAME_SET, true)
+                }.apply()
+                return@evaluateJavascript
+            }
+
+            if (hasWebModal) {
+                if (nativeSavedName.isNotEmpty()) {
+                    applyNicknameToWeb(nativeSavedName, reloadIfMissingHook = false)
+                }
+                return@evaluateJavascript
+            }
+
+            if (nativeIsSet && nativeSavedName.isNotEmpty()) {
+                applyNicknameToWeb(nativeSavedName, reloadIfMissingHook = true)
+                return@evaluateJavascript
+            }
+
+            showNativeNicknameDialog(nativeSavedName)
+        }
+    }
+
+    private fun applyNicknameToWeb(nickname: String, reloadIfMissingHook: Boolean) {
+        val clean = nickname.trim().take(MAX_NICKNAME_LEN)
+        if (clean.isEmpty()) return
+        val quoted = JSONObject.quote(clean)
+        val script = """
+            (function(){
+              try {
+                localStorage.setItem('sabaywatch_name', $quoted);
+                if (typeof window.__sabayWatchApplyNativeName === 'function') {
+                  window.__sabayWatchApplyNativeName($quoted);
+                  return 'hook';
+                }
+                return 'stored';
+              } catch (e) {
+                return 'error';
+              }
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(script) { raw ->
+            if (reloadIfMissingHook && raw?.contains("stored") == true) {
+                webView.reload()
+            }
+        }
+    }
+
+    private fun showNativeNicknameDialog(prefill: String) {
+        if (isFinishing || isDestroyed) return
+        if (nicknameDialog?.isShowing == true) return
+
+        val cardBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#0B0B14"))
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), Color.parseColor("#8B5CF6"))
+        }
+        val inputBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#12121F"))
+            cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), Color.parseColor("#5B4B9E"))
+        }
+        val btnBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#8B5CF6"))
+            cornerRadius = dp(12).toFloat()
+        }
+
+        val titleView = TextView(this).apply {
+            text = "Set your nickname"
+            setTextColor(Color.WHITE)
+            textSize = 19f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        }
+        val subtitleView = TextView(this).apply {
+            text = "Enter the name friends will see in watch rooms and World Chat."
+            setTextColor(Color.parseColor("#A1A1B5"))
+            textSize = 13f
+            setPadding(0, dp(6), 0, dp(16))
+        }
+        val input = EditText(this).apply {
+            setText(prefill)
+            setSelection(text.length)
+            hint = "Enter your nickname"
+            setHintTextColor(Color.parseColor("#71717A"))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            filters = arrayOf(InputFilter.LengthFilter(MAX_NICKNAME_LEN))
+            background = inputBg
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val errorView = TextView(this).apply {
+            setTextColor(Color.parseColor("#FCA5A5"))
+            textSize = 12f
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+        val saveBtn = Button(this).apply {
+            text = "Save and continue"
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = btnBg
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(16)
+            }
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg
+            setPadding(dp(22), dp(22), dp(22), dp(22))
+            addView(titleView)
+            addView(subtitleView)
+            addView(input)
+            addView(errorView)
+            addView(saveBtn)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(container)
+            .setCancelable(false)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setCanceledOnTouchOutside(false)
+
+        saveBtn.setOnClickListener {
+            val clean = input.text.toString().trim().take(MAX_NICKNAME_LEN)
+            if (clean.isEmpty()) {
+                errorView.text = "Please enter a nickname to continue."
+                errorView.visibility = View.VISIBLE
+                input.requestFocus()
+                return@setOnClickListener
+            }
+            prefs.edit()
+                .putString(PREF_NICKNAME, clean)
+                .putBoolean(PREF_NICKNAME_SET, true)
+                .apply()
+            dialog.dismiss()
+            nicknameDialog = null
+            applyNicknameToWeb(clean, reloadIfMissingHook = true)
+        }
+
+        nicknameDialog = dialog
+        dialog.show()
     }
 
     private fun pollForAppReady() {
@@ -360,6 +620,7 @@ class MainActivity : AppCompatActivity() {
                 webAppReady = true
                 flushPendingAuthPayload()
                 hideSplash()
+                mainHandler.postDelayed({ checkNativeNicknamePopup() }, 250L)
             } else {
                 mainHandler.postDelayed({ pollForAppReady() }, 250L)
             }
@@ -590,6 +851,21 @@ class MainActivity : AppCompatActivity() {
                 updatePipParams()
             }
         }
+
+        @JavascriptInterface
+        fun onProfileSaved(name: String?) {
+            val clean = name?.trim()?.take(MAX_NICKNAME_LEN).orEmpty()
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (!isTrustedUrl(webView.url)) return@post
+                prefs.edit().apply {
+                    if (clean.isNotEmpty()) putString(PREF_NICKNAME, clean)
+                    putBoolean(PREF_NICKNAME_SET, true)
+                }.apply()
+                nicknameDialog?.dismiss()
+                nicknameDialog = null
+            }
+        }
     }
 
     private fun buildPipParams(): PictureInPictureParams? {
@@ -816,6 +1092,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
+        nicknameDialog?.dismiss()
+        nicknameDialog = null
         exitCustomFullscreen()
         webView.removeJavascriptInterface("SabayWatchNative")
         webView.destroy()

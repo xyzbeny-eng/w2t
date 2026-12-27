@@ -779,8 +779,17 @@ export default function App() {
     type BridgeWindow = Window & {
       __sabayWatchCompleteAppAuth?: (payload: AppAuthPayload) => Promise<void>;
       __sabayWatchPendingAuth?: AppAuthPayload;
+      __sabayWatchHasProfileModal?: boolean;
+      __sabayWatchApplyNativeName?: (name: string) => void;
     };
     const win = window as BridgeWindow;
+    win.__sabayWatchHasProfileModal = true;
+    win.__sabayWatchApplyNativeName = (rawName: string) => {
+      const clean = (rawName || '').trim().slice(0, 28);
+      if (!clean) return;
+      saveName(clean);
+      setMemberName(clean);
+    };
     const complete = async (payload: AppAuthPayload) => {
       try {
         const user = await signInWithGoogleCredential(payload?.idToken, payload?.accessToken);
@@ -800,6 +809,8 @@ export default function App() {
     }
     return () => {
       delete win.__sabayWatchCompleteAppAuth;
+      delete win.__sabayWatchHasProfileModal;
+      delete win.__sabayWatchApplyNativeName;
     };
   }, []);
 
@@ -3754,6 +3765,10 @@ export default function App() {
           setMemberAvatar(saved.avatar);
           setProfileSetupRequired(false);
           setProfileModalOpen(false);
+          const nativeBridge = (window as Window & {
+            SabayWatchNative?: { onProfileSaved?: (name: string) => void };
+          }).SabayWatchNative;
+          nativeBridge?.onProfileSaved?.(saved.name);
         }}
         onClose={() => {
           if (!profileSetupRequired) {
