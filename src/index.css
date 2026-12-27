@@ -25,7 +25,7 @@ body {
   background-color: #07070d;
   color: #f5f5f7;
   font-family: var(--font-sans);
-  overflow-x: hidden;
+  overscroll-behavior-y: none;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -35,23 +35,24 @@ html.sabaywatch-pip body {
   background-color: #000 !important;
 }
 
+/* Cap the ambient glow near the top fold so long scrolling pages avoid multi-layer gradient overdraw on mobile WebView. */
 .app-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: -1;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 520px;
+  z-index: 0;
   pointer-events: none;
-  background-color: #07070d;
   background-image:
-    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(168, 85, 247, 0.22), transparent 65%),
-    radial-gradient(ellipse 55% 40% at 92% 14%, rgba(34, 211, 238, 0.12), transparent 60%),
-    radial-gradient(ellipse 50% 45% at 8% 85%, rgba(236, 72, 153, 0.1), transparent 65%);
-  transform: translateZ(0);
+    radial-gradient(ellipse 80% 70% at 50% -10%, rgba(168, 85, 247, 0.2), transparent 70%),
+    radial-gradient(ellipse 55% 60% at 92% 18%, rgba(34, 211, 238, 0.1), transparent 70%),
+    linear-gradient(to bottom, transparent 55%, #07070d 100%);
 }
 
+/* Avoid content-visibility/paint containment here: mobile Chromium drops tiles to black during fast fling scrolls. */
 .poster-grid-card {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 270px;
-  contain: layout style paint;
+  contain: none;
 }
 
 .font-display {

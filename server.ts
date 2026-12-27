@@ -37,6 +37,7 @@ import {
 } from './server/security';
 import { srtToVtt } from './src/shared/subtitles';
 import { normalizeRoomCode } from './src/shared/sync';
+import { sanitizeAvatar } from './src/shared/avatars';
 import { isBilibiliVideoUrl, isFacebookVideoUrl, isPornhubVideoUrl } from './src/shared/videoLinks';
 import type { AppReloadAnnouncement, ChatMessage, ClientWsEvent, ServerWsEvent } from './src/shared/types';
 
@@ -863,18 +864,38 @@ app.post('/api/rewards/admin/force-refresh', (req: Request, res: Response) => {
   res.json({ ok: true, reload, notifiedClients });
 });
 
-const POSTER_CACHE_MAX = 250;
-const POSTER_CACHE_TTL_MS = 15 * 60_000;
+const POSTER_CACHE_MAX = 400;
+const POSTER_CACHE_TTL_MS = 30 * 60_000;
 const posterCache = new Map<string, { buf: Buffer; contentType: string; expiresAt: number }>();
 
-// Safe image proxy so mobile browsers never get broken hotlink-blocked posters
+function buildOptimizedPosterUrl(rawUrl: string, width: number): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.hostname.toLowerCase() === 'pbcdn.aoneroom.com' &&
+      !parsed.searchParams.has('x-oss-process') &&
+      /\.(jpe?g|png|webp)$/i.test(parsed.pathname)
+    ) {
+      parsed.searchParams.set('x-oss-process', `image/resize,w_${width}/format,webp`);
+      return parsed.toString();
+    }
+  } catch {
+    // ignore malformed URLs; fetchWithSafeRedirects handles validation
+  }
+  return rawUrl;
+}
+
+// Safe image proxy so mobile browsers never get broken hotlink-blocked posters or multi-MB textures
 app.get('/api/poster-proxy', async (req: Request, res: Response) => {
   const rawUrl = String(req.query.u || '');
+  const reqW = Number(req.query.w);
+  const targetWidth = Number.isFinite(reqW) && reqW >= 500 ? 720 : 360;
+  const cacheKey = `${rawUrl}::w${targetWidth}`;
   const now = Date.now();
-  const cached = posterCache.get(rawUrl);
+  const cached = posterCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
-    posterCache.delete(rawUrl);
-    posterCache.set(rawUrl, cached);
+    posterCache.delete(cacheKey);
+    posterCache.set(cacheKey, cached);
     res.setHeader('Content-Type', cached.contentType);
     res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
     res.send(cached.buf);
@@ -882,14 +903,16 @@ app.get('/api/poster-proxy', async (req: Request, res: Response) => {
   }
 
   try {
-    const { response, finalUrl } = await fetchWithSafeRedirects(
-      rawUrl,
-      {
-        'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
-        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-      },
-      8_000,
-    );
+    const optimizedUrl = buildOptimizedPosterUrl(rawUrl, targetWidth);
+    const reqHeaders = {
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    };
+    let { response, finalUrl } = await fetchWithSafeRedirects(optimizedUrl, reqHeaders, 8_000);
+    if (!response.ok && optimizedUrl !== rawUrl) {
+      await response.body?.cancel().catch(() => {});
+      ({ response, finalUrl } = await fetchWithSafeRedirects(rawUrl, reqHeaders, 8_000));
+    }
 
     if (!response.ok || /imgur\.com\/removed\b/i.test(finalUrl)) {
       await response.body?.cancel().catch(() => {});
@@ -930,7 +953,7 @@ app.get('/api/poster-proxy', async (req: Request, res: Response) => {
         const oldestKey = posterCache.keys().next().value;
         if (oldestKey) posterCache.delete(oldestKey);
       }
-      posterCache.set(rawUrl, { buf, contentType, expiresAt: now + POSTER_CACHE_TTL_MS });
+      posterCache.set(cacheKey, { buf, contentType, expiresAt: now + POSTER_CACHE_TTL_MS });
     }
 
     res.setHeader('Content-Type', contentType);
@@ -1607,13 +1630,14 @@ app.get('/api/play-compat', async (req: Request, res: Response) => {
 // --- HTTP + WebSocket Server ---
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 256 * 1024 });
 
 interface ClientMeta {
   ws: WebSocket;
   roomCode: string;
   memberId: string;
   name: string;
+  avatar: string;
   isWorldClient: boolean;
   worldRoomCode?: string;
   connectedAtMs: number;
@@ -1632,6 +1656,7 @@ function getWorldPresence(_nowMs = Date.now()) {
     .map((client) => ({
       memberId: client.memberId,
       name: client.name,
+      avatar: client.avatar,
       roomCode: client.worldRoomCode,
       connectedAtMs: client.connectedAtMs,
     }));
@@ -1765,6 +1790,7 @@ wss.on('connection', (ws) => {
     roomCode: '',
     memberId: '',
     name: 'Guest',
+    avatar: '',
     isWorldClient: false,
     connectedAtMs: Date.now(),
     isAlive: true,
@@ -1793,6 +1819,7 @@ wss.on('connection', (ws) => {
     if (event.type === 'world:hello') {
       const memberId = String(event.memberId || '').slice(0, 64);
       const name = String(event.name || 'Guest').trim().slice(0, 28) || 'Guest';
+      const avatar = sanitizeAvatar(event.avatar);
       const worldRoomCode = event.roomCode ? normalizeRoomCode(event.roomCode) : undefined;
       if (!memberId) {
         sendJson(ws, { type: 'error', message: 'Missing member ID.' });
@@ -1801,6 +1828,7 @@ wss.on('connection', (ws) => {
 
       meta.memberId = memberId;
       meta.name = name;
+      meta.avatar = avatar;
       meta.isWorldClient = true;
       meta.worldRoomCode = worldRoomCode || undefined;
       worldSockets.add(meta);
@@ -1830,6 +1858,7 @@ wss.on('connection', (ws) => {
         senderId: meta.memberId,
         senderName: activeMember?.name || meta.name || 'Guest',
         senderColor: activeMember?.color || roomManager.getColorForMemberId(meta.memberId),
+        senderAvatar: activeMember?.avatar || meta.avatar || undefined,
         text,
         timestamp: nowMs,
         kind: 'chat',
@@ -1844,6 +1873,7 @@ wss.on('connection', (ws) => {
       const code = normalizeRoomCode(event.roomCode || '');
       const memberId = String(event.memberId || '').slice(0, 64);
       const name = String(event.name || 'Guest').trim().slice(0, 28) || 'Guest';
+      const avatar = sanitizeAvatar(event.avatar);
 
       if (!code || !memberId) {
         sendJson(ws, { type: 'error', message: 'Missing room code or member ID.' });
@@ -1867,6 +1897,7 @@ wss.on('connection', (ws) => {
         memberId,
         name,
         nowMs,
+        event.avatar !== undefined ? avatar : undefined,
       );
       if (joinResult.rejected === 'full') {
         sendJson(ws, {
@@ -1886,6 +1917,7 @@ wss.on('connection', (ws) => {
       meta.roomCode = code;
       meta.memberId = memberId;
       meta.name = name;
+      meta.avatar = member.avatar || avatar;
 
       let peers = roomSockets.get(code);
       if (!peers) {
@@ -2117,6 +2149,7 @@ wss.on('connection', (ws) => {
           senderId: meta.memberId,
           senderName: member?.name || meta.name,
           senderColor: member?.color || '#E5484D',
+          senderAvatar: member?.avatar || meta.avatar || undefined,
           text,
           timestamp: nowMs,
           kind: 'chat',

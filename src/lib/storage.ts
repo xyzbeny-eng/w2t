@@ -1,4 +1,8 @@
+import { sanitizeAvatar } from '../shared/avatars';
+
 const NAME_KEY = 'sabaywatch_name';
+const AVATAR_KEY = 'sabaywatch_avatar';
+const PROFILE_SET_KEY = 'sabaywatch_profile_set';
 const MEMBER_ID_KEY = 'sabaywatch_member_id';
 const SUB_SIZE_KEY = 'sabaywatch_sub_size';
 const SUB_FONT_PX_KEY = 'sabaywatch_sub_font_px';
@@ -30,10 +34,59 @@ export function getSavedName(): string {
 
 export function saveName(name: string): void {
   try {
-    localStorage.setItem(NAME_KEY, name.trim().slice(0, 28));
+    const clean = name.trim().slice(0, 28);
+    localStorage.setItem(NAME_KEY, clean);
   } catch {
     // ignore storage errors
   }
+}
+
+export function getSavedAvatar(): string {
+  try {
+    return sanitizeAvatar(localStorage.getItem(AVATAR_KEY) || '');
+  } catch {
+    return '';
+  }
+}
+
+export function saveAvatar(avatar: string): void {
+  try {
+    const clean = sanitizeAvatar(avatar);
+    if (clean) {
+      localStorage.setItem(AVATAR_KEY, clean);
+    } else {
+      localStorage.removeItem(AVATAR_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isProfileSet(): boolean {
+  try {
+    return localStorage.getItem(PROFILE_SET_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markProfileSet(): void {
+  try {
+    localStorage.setItem(PROFILE_SET_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function saveProfile(name: string, avatar: string): { name: string; avatar: string } {
+  const cleanName = name.trim().slice(0, 28);
+  const cleanAvatar = sanitizeAvatar(avatar);
+  if (cleanName) {
+    saveName(cleanName);
+  }
+  saveAvatar(cleanAvatar);
+  markProfileSet();
+  return { name: cleanName, avatar: cleanAvatar };
 }
 
 export function getOrCreateMemberId(): string {

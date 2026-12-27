@@ -28,6 +28,7 @@ import type {
 } from '../shared/types';
 import { formatOffset } from '../shared/sync';
 import type { SubtitleSize } from '../lib/storage';
+import { UserAvatar } from './UserAvatar';
 
 export type RoomTab = 'chat' | 'channels' | 'episodes' | 'subtitles' | 'sources';
 
@@ -250,12 +251,13 @@ export function RoomPanel({
                 return (
                   <div
                     key={m.id}
-                    className="flex shrink-0 items-center gap-1.5 rounded-lg bg-[#1C1C23] px-2 py-1 text-xs text-[#E4E4E7]"
+                    className="flex shrink-0 items-center gap-1.5 rounded-lg bg-[#1C1C23] pl-1.5 pr-2 py-1 text-xs text-[#E4E4E7]"
                   >
-                    <span
-                      className="h-2 w-2 rounded-full shrink-0"
-                      style={{ backgroundColor: m.color }}
-                      aria-hidden="true"
+                    <UserAvatar
+                      name={m.name}
+                      avatar={m.avatar}
+                      color={m.color}
+                      size="xs"
                     />
                     <span className="max-w-[96px] truncate font-medium">
                       {m.name}
@@ -377,16 +379,25 @@ export function RoomPanel({
                   );
                 }
                 return (
-                  <div key={msg.id} className="flex flex-col gap-0.5">
-                    <span
-                      className="text-[11px] font-semibold"
-                      style={{ color: msg.senderColor }}
-                    >
-                      {msg.senderName}
-                    </span>
-                    <p className="break-words text-[13px] leading-relaxed text-[#E4E4E7]">
-                      {msg.text}
-                    </p>
+                  <div key={msg.id} className="flex items-start gap-2">
+                    <UserAvatar
+                      name={msg.senderName}
+                      avatar={msg.senderAvatar}
+                      color={msg.senderColor}
+                      size="sm"
+                      className="mt-0.5"
+                    />
+                    <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                      <span
+                        className="text-[11px] font-semibold"
+                        style={{ color: msg.senderColor }}
+                      >
+                        {msg.senderName}
+                      </span>
+                      <p className="break-words text-[13px] leading-relaxed text-[#E4E4E7]">
+                        {msg.text}
+                      </p>
+                    </div>
                   </div>
                 );
               })}

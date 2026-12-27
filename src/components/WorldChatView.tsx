@@ -17,11 +17,13 @@ import {
 } from 'lucide-react';
 import type { ChatMessage, LiveRoomSummary, OnlineUser } from '../shared/types';
 import type { ConnectionStatus } from '../hooks/useWatchRoom';
+import { UserAvatar } from './UserAvatar';
 
 interface WorldChatViewProps {
   status: ConnectionStatus;
   memberId: string;
   memberName: string;
+  memberAvatar?: string;
   activeRoomCode: string | null;
   onlineUsers: OnlineUser[];
   liveRooms: LiveRoomSummary[];
@@ -30,6 +32,7 @@ interface WorldChatViewProps {
   onJoinLiveRoom: (roomCode: string) => void;
   onCreateRoom: () => void;
   onSaveName: (name: string) => void;
+  onOpenProfile?: () => void;
 }
 
 function formatChatTime(ts: number): string {
@@ -44,6 +47,7 @@ export function WorldChatView({
   status,
   memberId,
   memberName,
+  memberAvatar = '',
   activeRoomCode,
   onlineUsers,
   liveRooms,
@@ -52,6 +56,7 @@ export function WorldChatView({
   onJoinLiveRoom,
   onCreateRoom,
   onSaveName,
+  onOpenProfile,
 }: WorldChatViewProps) {
   const [draft, setDraft] = useState('');
   const [editingName, setEditingName] = useState(false);
@@ -108,7 +113,7 @@ export function WorldChatView({
             {status === 'connected' ? `${onlineUsers.length} online` : 'Connecting…'}
           </span>
 
-          {editingName ? (
+          {!onOpenProfile && editingName ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -139,13 +144,18 @@ export function WorldChatView({
             <button
               type="button"
               onClick={() => {
-                setNameDraft(memberName);
-                setEditingName(true);
+                if (onOpenProfile) {
+                  onOpenProfile();
+                } else {
+                  setNameDraft(memberName);
+                  setEditingName(true);
+                }
               }}
-              className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#8B5CF6]/35 bg-[#12121E] px-3 text-xs font-medium text-[#F5F3FF] shadow-[0_0_14px_rgba(139,92,246,0.12)] hover:border-[#22D3EE]/50 hover:bg-[#19192A] whitespace-nowrap"
+              className="flex min-h-[38px] items-center gap-2 rounded-xl border border-[#8B5CF6]/35 bg-[#12121E] pl-1.5 pr-3 text-xs font-medium text-[#F5F3FF] shadow-[0_0_14px_rgba(139,92,246,0.12)] hover:border-[#22D3EE]/50 hover:bg-[#19192A] whitespace-nowrap"
             >
-              <Pencil className="h-3.5 w-3.5 text-[#C084FC]" />
-              {memberName}
+              <UserAvatar name={memberName} avatar={memberAvatar} size="sm" />
+              <span className="max-w-[120px] truncate">{memberName}</span>
+              <Pencil className="h-3 w-3 text-[#C084FC]" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -263,9 +273,9 @@ export function WorldChatView({
                   className="group snap-start text-left w-full flex flex-col gap-1.5 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B5CF6] transition-transform active:scale-[0.98]"
                 >
                   <div
-                    className={`relative aspect-[2/3] w-full overflow-hidden rounded-xl border bg-[#12121D] shadow-[0_8px_22px_rgba(0,0,0,0.48)] transition-all duration-300 group-hover:border-[#22D3EE]/70 group-hover:shadow-[0_0_22px_rgba(34,211,238,0.3)] ${
+                    className={`relative aspect-[2/3] w-full overflow-hidden rounded-xl border bg-[#12121D] transition-colors duration-200 group-hover:border-[#22D3EE]/70 ${
                       isCurrent
-                        ? 'border-[#22D3EE] ring-2 ring-[#22D3EE]/70 shadow-[0_0_22px_rgba(34,211,238,0.35)]'
+                        ? 'border-[#22D3EE] ring-2 ring-[#22D3EE]/70'
                         : 'border-[#8B5CF6]/35'
                     }`}
                   >
@@ -311,7 +321,7 @@ export function WorldChatView({
                       </span>
                       <span
                         data-testid="live-watching-count"
-                        className="inline-flex items-center gap-1 rounded-md border border-[#22D3EE]/60 bg-[#082F49]/85 px-1.5 py-0.5 font-bold tabular-nums text-[#67E8F9] shadow-[0_0_12px_rgba(34,211,238,0.4)] backdrop-blur-xs"
+                        className="inline-flex items-center gap-1 rounded-md border border-[#22D3EE]/60 bg-[#082F49]/95 px-1.5 py-0.5 font-bold tabular-nums text-[#67E8F9]"
                       >
                         <Users className="h-2.5 w-2.5 text-[#22D3EE]" aria-hidden="true" />
                         {room.maxMembers && room.maxMembers > 0
@@ -326,7 +336,7 @@ export function WorldChatView({
                       <span className="truncate">{subMeta}</span>
                       <span
                         data-testid="live-room-code"
-                        className="shrink-0 rounded-md border border-[#A855F7]/70 bg-[#2E1065]/90 px-1.5 py-0.5 font-mono text-[9.5px] font-bold tracking-wider text-[#F3E8FF] shadow-[0_0_12px_rgba(168,85,247,0.45)] backdrop-blur-xs"
+                        className="shrink-0 rounded-md border border-[#A855F7]/70 bg-[#2E1065]/95 px-1.5 py-0.5 font-mono text-[9.5px] font-bold tracking-wider text-[#F3E8FF]"
                       >
                         {room.roomCode}
                       </span>
@@ -390,16 +400,13 @@ export function WorldChatView({
                     className="flex min-w-[216px] shrink-0 items-center justify-between gap-2.5 rounded-xl border border-[#8B5CF6]/25 bg-[#151524] px-3 py-2.5 transition-colors hover:border-[#22D3EE]/45 lg:min-w-0"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                        style={{ backgroundColor: user.color }}
-                      >
-                        {(user.name || 'G').charAt(0).toUpperCase()}
-                        <span
-                          className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#151524] bg-[#10B981]"
-                          aria-hidden="true"
-                        />
-                      </span>
+                      <UserAvatar
+                        name={user.name}
+                        avatar={isSelf ? memberAvatar || user.avatar : user.avatar}
+                        color={user.color}
+                        size="md"
+                        showOnlineDot
+                      />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate text-xs font-semibold text-[#F5F5F7]">
@@ -468,12 +475,13 @@ export function WorldChatView({
                 const isSelf = msg.senderId === memberId;
                 return (
                   <div key={msg.id} className="flex items-start gap-2.5">
-                    <span
-                      className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white"
-                      style={{ backgroundColor: msg.senderColor || '#8B5CF6' }}
-                    >
-                      {(msg.senderName || 'G').charAt(0).toUpperCase()}
-                    </span>
+                    <UserAvatar
+                      name={msg.senderName}
+                      avatar={isSelf ? memberAvatar || msg.senderAvatar : msg.senderAvatar}
+                      color={msg.senderColor || '#8B5CF6'}
+                      size="sm"
+                      className="mt-0.5"
+                    />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline gap-2">
                         <span

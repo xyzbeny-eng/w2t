@@ -590,21 +590,46 @@ export function RewardsView({
               {authMode === 'register' ? 'Create Account & Start Earning' : 'Sign In'}
             </button>
 
-            <p className="rounded-xl border border-[#22D3EE]/20 bg-[#090C18] px-3 py-2 text-[11px] leading-relaxed text-[#94A3B8]">
+            <div className="space-y-2 rounded-xl border border-[#22D3EE]/20 bg-[#090C18] px-3 py-2.5 text-[11px] leading-relaxed text-[#94A3B8]">
               {isGoogleAdmin && !adminRegistered ? (
-                <>
-                  Owner verified ({googleEmail}): Register{' '}
-                  <strong className="font-mono text-[#67E8F9]">{ADMIN_USERNAME}</strong> with your
+                <p>
+                  Owner verified ({googleEmail}): switch to{' '}
+                  <strong className="text-[#E4E4E7]">Register</strong>, enter username{' '}
+                  <strong className="font-mono text-[#67E8F9]">{ADMIN_USERNAME}</strong> and your
                   password to activate the Admin Panel.
+                </p>
+              ) : !adminRegistered && username.trim().toLowerCase() === ADMIN_USERNAME ? (
+                <>
+                  <p>This reserved username requires owner verification before registering.</p>
+                  <button
+                    type="button"
+                    disabled={googleConnecting}
+                    onClick={async () => {
+                      setGoogleConnecting(true);
+                      try {
+                        await onConnectGoogleAdmin();
+                      } finally {
+                        setGoogleConnecting(false);
+                      }
+                    }}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-3 text-[11px] font-semibold text-[#FCD34D] hover:bg-[#F59E0B]/25 disabled:opacity-60"
+                  >
+                    {googleConnecting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Cloud className="h-3.5 w-3.5" />
+                    )}
+                    Verify Owner with Google
+                  </button>
                 </>
               ) : (
-                <>
+                <p>
                   Cleared browser data? Your account stays saved on the server—just tap{' '}
                   <strong className="text-[#E4E4E7]">Sign In</strong> with your username and
                   password.
-                </>
+                </p>
               )}
-            </p>
+            </div>
           </form>
 
           <div className="space-y-4 rounded-2xl border border-[#22D3EE]/25 bg-[#0D1020]/85 p-5 sm:p-6">

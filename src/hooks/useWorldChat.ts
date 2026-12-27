@@ -12,6 +12,7 @@ import type { ConnectionStatus } from './useWatchRoom';
 interface UseWorldChatOptions {
   memberId: string;
   memberName: string;
+  memberAvatar?: string;
   activeRoomCode: string | null;
   onAppReload?: (announcement: AppReloadAnnouncement) => void;
 }
@@ -19,6 +20,7 @@ interface UseWorldChatOptions {
 export function useWorldChat({
   memberId,
   memberName,
+  memberAvatar = '',
   activeRoomCode,
   onAppReload,
 }: UseWorldChatOptions) {
@@ -35,9 +37,11 @@ export function useWorldChat({
   const lastHelloKeyRef = useRef<string>('');
 
   const memberNameRef = useRef(memberName);
+  const memberAvatarRef = useRef(memberAvatar);
   const activeRoomCodeRef = useRef(activeRoomCode);
   const onAppReloadRef = useRef(onAppReload);
   memberNameRef.current = memberName;
+  memberAvatarRef.current = memberAvatar;
   activeRoomCodeRef.current = activeRoomCode;
   onAppReloadRef.current = onAppReload;
 
@@ -96,13 +100,15 @@ export function useWorldChat({
         reconnectAttemptRef.current = 0;
         setStatus('connected');
         const helloName = memberNameRef.current || 'Guest';
+        const helloAvatar = memberAvatarRef.current || '';
         const helloRoom = activeRoomCodeRef.current || undefined;
-        lastHelloKeyRef.current = `${memberId}:${helloName}:${helloRoom || ''}`;
+        lastHelloKeyRef.current = `${memberId}\0${helloName}\0${helloAvatar}\0${helloRoom || ''}`;
         ws.send(
           JSON.stringify({
             type: 'world:hello',
             memberId,
             name: helloName,
+            avatar: helloAvatar,
             roomCode: helloRoom,
           } satisfies ClientWsEvent),
         );
@@ -197,20 +203,21 @@ export function useWorldChat({
     };
   }, [memberId]);
 
-  // Sync display name or active room changes immediately to global presence
+  // Sync display name, avatar, or active room changes immediately to global presence
   useEffect(() => {
     const helloName = memberName || 'Guest';
-    const helloKey = `${memberId}:${helloName}:${activeRoomCode || ''}`;
+    const helloKey = `${memberId}\0${helloName}\0${memberAvatar}\0${activeRoomCode || ''}`;
     if (status === 'connected' && lastHelloKeyRef.current !== helloKey) {
       lastHelloKeyRef.current = helloKey;
       sendEvent({
         type: 'world:hello',
         memberId,
         name: helloName,
+        avatar: memberAvatar,
         roomCode: activeRoomCode,
       });
     }
-  }, [status, memberId, memberName, activeRoomCode, sendEvent]);
+  }, [status, memberId, memberName, memberAvatar, activeRoomCode, sendEvent]);
 
   const sendWorldMessage = useCallback(
     (text: string): boolean => {

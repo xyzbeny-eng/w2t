@@ -44,13 +44,16 @@ import {
   getDefaultGuestName,
   getOrCreateMemberId,
   getRecentTitles,
+  getSavedAvatar,
   getSavedName,
   getSavedSubBgOpacity,
   getSavedSubFontPx,
   getSavedSubSize,
+  isProfileSet,
   pushRecentTitle,
   removeRecentTitle,
   saveName,
+  saveProfile,
   saveSubBgOpacity,
   saveSubFontPx,
   type RecentTitle,
@@ -86,6 +89,8 @@ import { AppAuthHandoff } from './components/AppAuthHandoff';
 import { CustomLinkSheet, type SaveCustomCatalogPayload } from './components/CustomLinkSheet';
 import { WorldChatView } from './components/WorldChatView';
 import { RewardsView } from './components/RewardsView';
+import { ProfileModal } from './components/ProfileModal';
+import { UserAvatar } from './components/UserAvatar';
 
 type ViewMode = 'home' | 'world' | 'rewards' | 'search' | 'room';
 type FeedCategory =
@@ -184,6 +189,9 @@ export default function App() {
   const [memberName, setMemberName] = useState<string>(
     () => getSavedName() || getDefaultGuestName(memberId),
   );
+  const [memberAvatar, setMemberAvatar] = useState<string>(() => getSavedAvatar());
+  const [profileSetupRequired, setProfileSetupRequired] = useState<boolean>(() => !isProfileSet());
+  const [profileModalOpen, setProfileModalOpen] = useState<boolean>(() => !isProfileSet());
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
 
@@ -656,6 +664,7 @@ export default function App() {
     roomCode,
     memberId,
     memberName,
+    memberAvatar,
     onRemoteMedia: handleRemoteMedia,
     onRemoteSubtitle: handleRemoteSubtitle,
     onJoinRejected: handleJoinRejected,
@@ -665,6 +674,7 @@ export default function App() {
   const world = useWorldChat({
     memberId,
     memberName,
+    memberAvatar,
     activeRoomCode: roomCode,
     onAppReload: handleIncomingAppReload,
   });
@@ -1730,13 +1740,13 @@ export default function App() {
       className={
         showPipLayout
           ? 'h-dvh w-screen overflow-hidden bg-black text-[#F5F5F7]'
-          : 'min-h-screen bg-transparent text-[#F5F5F7] pb-28 lg:pb-12'
+          : 'relative min-h-screen overflow-x-clip bg-[#07070D] text-[#F5F5F7] pb-28 lg:pb-12'
       }
     >
       {!showPipLayout && <div aria-hidden="true" className="app-backdrop" />}
       {/* Top Bar (desktop always visible; mobile hidden on Home since HeroCarousel carries overlaid nav & search) */}
       <header
-        className={`sticky top-0 z-30 border-b border-[#8B5CF6]/25 bg-[#090913]/95 shadow-[0_4px_20px_rgba(139,92,246,0.1)] backdrop-blur-sm pt-safe ${
+        className={`sticky top-0 z-30 border-b border-[#8B5CF6]/25 bg-[#090913] pt-safe ${
           showPipLayout ? 'hidden' : view === 'home' ? 'hidden lg:block' : 'block'
         }`}
       >
@@ -1889,7 +1899,17 @@ export default function App() {
             </button>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setProfileModalOpen(true)}
+              aria-label="Edit nickname and avatar"
+              data-testid="header-profile-btn"
+              className="flex h-[38px] items-center gap-2 rounded-full border border-white/12 bg-[#141422] pl-1 pr-2.5 text-xs font-medium text-[#E4E4E7] transition-colors hover:border-[#22D3EE]/55 hover:bg-[#1B1B2E] whitespace-nowrap shrink-0"
+            >
+              <UserAvatar name={memberName} avatar={memberAvatar} size="sm" />
+              <span className="hidden max-w-[96px] truncate xl:inline">{memberName}</span>
+            </button>
             {roomCode ? (
               <button
                 type="button"
@@ -1917,7 +1937,7 @@ export default function App() {
         className={
           showPipLayout
             ? 'm-0 max-w-none p-0'
-            : 'mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:pt-5'
+            : 'relative z-10 mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:pt-5'
         }
       >
         <div className={showPipLayout ? 'hidden' : undefined}>
@@ -1928,12 +1948,15 @@ export default function App() {
               items={visibleFeedItems}
               activeCategory={heroCategory}
               roomCode={roomCode}
+              memberName={memberName}
+              memberAvatar={memberAvatar}
               onSelectCategory={(id) => setCategory(id)}
               onSelectMovie={handleSelectCard}
               onOpenSearch={() => setView('search')}
               onOpenRoomDialog={() => openDialog('room')}
               onOpenLinkDialog={() => openDialog('link')}
               onOpenActiveRoom={() => setView('room')}
+              onOpenProfile={() => setProfileModalOpen(true)}
             />
 
             {/* Quick Category Strip */}
@@ -2873,6 +2896,7 @@ export default function App() {
             status={world.status}
             memberId={memberId}
             memberName={memberName}
+            memberAvatar={memberAvatar}
             activeRoomCode={roomCode}
             onlineUsers={world.onlineUsers}
             liveRooms={world.liveRooms}
@@ -2883,7 +2907,9 @@ export default function App() {
             onSaveName={(cleanName) => {
               setMemberName(cleanName);
               saveName(cleanName);
+              setProfileSetupRequired(false);
             }}
+            onOpenProfile={() => setProfileModalOpen(true)}
           />
         )}
 
@@ -3099,12 +3125,13 @@ export default function App() {
                   return (
                     <span
                       key={m.id}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E1E25] px-2.5 py-1 text-xs font-medium text-[#E4E4E7]"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E1E25] pl-1.5 pr-2.5 py-1 text-xs font-medium text-[#E4E4E7]"
                     >
-                      <span
-                        className="h-2 w-2 rounded-full shrink-0"
-                        style={{ backgroundColor: m.color }}
-                        aria-hidden="true"
+                      <UserAvatar
+                        name={m.name}
+                        avatar={isSelf ? memberAvatar || m.avatar : m.avatar}
+                        color={m.color}
+                        size="xs"
                       />
                       <span className="max-w-[110px] truncate">
                         {m.name}
@@ -3141,6 +3168,7 @@ export default function App() {
                       if (clean) {
                         setMemberName(clean);
                         saveName(clean);
+                        setProfileSetupRequired(false);
                       }
                       setEditingName(false);
                     }}
@@ -3166,14 +3194,12 @@ export default function App() {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => {
-                      setNameDraft(memberName);
-                      setEditingName(true);
-                    }}
-                    className="flex min-h-[32px] items-center gap-1 rounded-lg bg-[#1D1D24] px-2.5 text-[11px] font-medium text-[#A1A1AA] hover:text-white whitespace-nowrap"
+                    onClick={() => setProfileModalOpen(true)}
+                    className="flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#1D1D24] pl-1.5 pr-2.5 text-[11px] font-medium text-[#E4E4E7] hover:bg-[#262634] hover:text-white whitespace-nowrap"
                   >
-                    <Pencil className="h-3 w-3" />
-                    {memberName}
+                    <UserAvatar name={memberName} avatar={memberAvatar} size="xs" />
+                    <span className="max-w-[96px] truncate">{memberName}</span>
+                    <Pencil className="h-3 w-3 text-[#C084FC]" aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -3362,7 +3388,7 @@ export default function App() {
       {!showPipLayout && roomCode && room.media && view !== 'room' && (
         <div
           data-testid="active-room-dock"
-          className="fixed inset-x-3 bottom-[74px] z-40 mx-auto flex max-w-md items-center justify-between gap-2.5 rounded-2xl border border-[#8B5CF6]/45 bg-[#10101A]/95 p-2 shadow-[0_10px_30px_rgba(0,0,0,0.65)] backdrop-blur-xl lg:inset-x-auto lg:bottom-5 lg:right-5 lg:w-[360px]"
+          className="fixed inset-x-3 bottom-[74px] z-40 mx-auto flex max-w-md items-center justify-between gap-2.5 rounded-2xl border border-[#8B5CF6]/45 bg-[#10101A] p-2 shadow-md lg:inset-x-auto lg:bottom-5 lg:right-5 lg:w-[360px]"
         >
           <button
             type="button"
@@ -3418,7 +3444,7 @@ export default function App() {
         className={
           showPipLayout
             ? 'hidden'
-            : 'fixed inset-x-3 bottom-3 z-40 grid h-[62px] grid-cols-5 rounded-[22px] border border-[#8B5CF6]/35 bg-[#0A0A14]/92 shadow-[0_12px_32px_rgba(0,0,0,0.78)] backdrop-blur-xl pb-safe lg:hidden'
+            : 'fixed inset-x-3 bottom-3 z-40 grid h-[62px] grid-cols-5 rounded-[22px] border border-[#8B5CF6]/35 bg-[#0A0A14] shadow-md pb-safe lg:hidden'
         }
       >
         <button
@@ -3715,6 +3741,26 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* First-open profile setup & always-available profile editor */}
+      <ProfileModal
+        open={!showPipLayout && !appAuthMode.active && profileModalOpen}
+        required={profileSetupRequired}
+        currentName={profileSetupRequired ? getSavedName() : memberName}
+        currentAvatar={memberAvatar}
+        googlePhotoUrl={firebaseUser?.photoURL || null}
+        onSave={(nextName, nextAvatar) => {
+          const saved = saveProfile(nextName, nextAvatar);
+          if (saved.name) setMemberName(saved.name);
+          setMemberAvatar(saved.avatar);
+          setProfileSetupRequired(false);
+          setProfileModalOpen(false);
+        }}
+        onClose={() => {
+          if (!profileSetupRequired) {
+            setProfileModalOpen(false);
+          }
+        }}
+      />
     </div>
   );
 }

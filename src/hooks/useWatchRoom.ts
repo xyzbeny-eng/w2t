@@ -24,6 +24,7 @@ interface UseWatchRoomOptions {
   roomCode: string | null;
   memberId: string;
   memberName: string;
+  memberAvatar?: string;
   onRemotePlayback?: (playback: RoomPlaybackState, serverTimeMs: number, actorName: string, reason: string) => void;
   onRemoteMedia?: (media: RoomMediaState, playback: RoomPlaybackState, serverTimeMs: number) => void;
   onRemoteSubtitle?: (subtitleId: string | null) => void;
@@ -35,6 +36,7 @@ export function useWatchRoom({
   roomCode,
   memberId,
   memberName,
+  memberAvatar = '',
   onRemotePlayback,
   onRemoteMedia,
   onRemoteSubtitle,
@@ -60,7 +62,7 @@ export function useWatchRoom({
   const pendingMediaRef = useRef<RoomMediaState | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const prevHostIdRef = useRef<string>('');
-  const lastJoinedNameRef = useRef<string>('');
+  const lastJoinedProfileKeyRef = useRef<string>('');
 
   const onRemotePlaybackRef = useRef(onRemotePlayback);
   const onRemoteMediaRef = useRef(onRemoteMedia);
@@ -68,6 +70,7 @@ export function useWatchRoom({
   const onJoinRejectedRef = useRef(onJoinRejected);
   const onAppReloadRef = useRef(onAppReload);
   const memberNameRef = useRef(memberName);
+  const memberAvatarRef = useRef(memberAvatar);
 
   onRemotePlaybackRef.current = onRemotePlayback;
   onRemoteMediaRef.current = onRemoteMedia;
@@ -75,6 +78,7 @@ export function useWatchRoom({
   onJoinRejectedRef.current = onJoinRejected;
   onAppReloadRef.current = onAppReload;
   memberNameRef.current = memberName;
+  memberAvatarRef.current = memberAvatar;
 
   const showNotice = useCallback((text: string) => {
     setNotice(text);
@@ -116,7 +120,7 @@ export function useWatchRoom({
       setMembers([]);
       setHostId('');
       prevHostIdRef.current = '';
-      lastJoinedNameRef.current = '';
+      lastJoinedProfileKeyRef.current = '';
       setSettings({ isPublic: true, maxMembers: 0 });
       setMessages([]);
       setMedia(null);
@@ -130,7 +134,7 @@ export function useWatchRoom({
     const hasQueuedMedia = pendingEventsRef.current.some((e) => e.type === 'media:change');
     setHostId('');
     prevHostIdRef.current = '';
-    lastJoinedNameRef.current = '';
+    lastJoinedProfileKeyRef.current = '';
     setMembers([]);
     setMessages([]);
     if (hasQueuedMedia && pendingMediaRef.current) {
@@ -187,13 +191,15 @@ export function useWatchRoom({
         reconnectAttemptRef.current = 0;
         setStatus('connected');
         const joinName = memberNameRef.current || 'Guest';
-        lastJoinedNameRef.current = joinName;
+        const joinAvatar = memberAvatarRef.current || '';
+        lastJoinedProfileKeyRef.current = `${joinName}\0${joinAvatar}`;
         ws.send(
           JSON.stringify({
             type: 'join',
             roomCode,
             memberId,
             name: joinName,
+            avatar: joinAvatar,
           } satisfies ClientWsEvent),
         );
         // Flush any events queued before socket opened (e.g. clicking a movie from Home)
@@ -450,19 +456,19 @@ export function useWatchRoom({
     };
   }, [roomCode, memberId, sendEvent, showNotice]);
 
-  // Re-join quietly only when display name actually changes after initial connect
+  // Re-join quietly only when display name or avatar actually changes after initial connect
   useEffect(() => {
     const cleanName = memberName || 'Guest';
+    const profileKey = `${cleanName}\0${memberAvatar}`;
     if (
       roomCode &&
       status === 'connected' &&
-      memberName &&
-      lastJoinedNameRef.current !== cleanName
+      lastJoinedProfileKeyRef.current !== profileKey
     ) {
-      lastJoinedNameRef.current = cleanName;
-      sendEvent({ type: 'join', roomCode, memberId, name: cleanName });
+      lastJoinedProfileKeyRef.current = profileKey;
+      sendEvent({ type: 'join', roomCode, memberId, name: cleanName, avatar: memberAvatar });
     }
-  }, [memberName, roomCode, memberId, status, sendEvent]);
+  }, [memberName, memberAvatar, roomCode, memberId, status, sendEvent]);
 
   const sendPlaybackUpdate = useCallback(
     (isPlaying: boolean, positionSec: number, playbackRate = 1) => {

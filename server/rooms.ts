@@ -10,6 +10,7 @@ import type {
   RoomSnapshot,
 } from '../src/shared/types';
 import { computeExpectedTime, generateRoomCode, normalizeRoomCode } from '../src/shared/sync';
+import { sanitizeAvatar } from '../src/shared/avatars';
 
 const MEMBER_COLORS = [
   '#E5484D',
@@ -90,20 +91,28 @@ export class RoomManager {
     memberId: string,
     rawName: string,
     nowMs = Date.now(),
+    rawAvatar?: string,
   ): {
     room: InternalRoom;
     member: RoomMember;
     joinedSystemMsg: ChatMessage | null;
     renamedSystemMsg: ChatMessage | null;
+    avatarChanged?: boolean;
     rejected?: 'full';
   } {
     const room = this.getOrCreateRoom(rawCode, nowMs);
     const cleanName = rawName.trim().slice(0, 28) || 'Guest';
+    const cleanAvatar = sanitizeAvatar(rawAvatar);
     const existing = room.members.get(memberId);
 
     if (existing) {
       const previousName = existing.name;
+      const previousAvatar = existing.avatar || '';
       existing.name = cleanName;
+      if (rawAvatar !== undefined) {
+        existing.avatar = cleanAvatar || undefined;
+      }
+      const avatarChanged = (existing.avatar || '') !== previousAvatar;
       if (!room.hostId) {
         room.hostId = existing.id;
         existing.isHost = true;
@@ -120,7 +129,7 @@ export class RoomManager {
               kind: 'system',
             })
           : null;
-      return { room, member: existing, joinedSystemMsg: null, renamedSystemMsg };
+      return { room, member: existing, joinedSystemMsg: null, renamedSystemMsg, avatarChanged };
     }
 
     if (room.maxMembers > 0 && room.members.size >= room.maxMembers) {
@@ -130,6 +139,7 @@ export class RoomManager {
           id: memberId,
           name: cleanName,
           color: MEMBER_COLORS[0],
+          avatar: cleanAvatar || undefined,
           isHost: false,
           joinedAt: nowMs,
           ready: false,
@@ -146,6 +156,7 @@ export class RoomManager {
       id: memberId,
       name: cleanName,
       color,
+      avatar: cleanAvatar || undefined,
       isHost,
       joinedAt: nowMs,
       ready: true,
@@ -552,6 +563,7 @@ export class RoomManager {
 export interface WorldClientPresenceInput {
   memberId: string;
   name: string;
+  avatar?: string;
   roomCode?: string;
   connectedAtMs: number;
 }
@@ -586,16 +598,21 @@ export class WorldChatManager {
       if (!client.memberId) continue;
       const existing = byId.get(client.memberId);
       const cleanName = client.name.trim().slice(0, 28) || 'Guest';
+      const cleanAvatar = sanitizeAvatar(client.avatar);
       if (!existing) {
         byId.set(client.memberId, {
           memberId: client.memberId,
           name: cleanName,
           color: roomManager.getColorForMemberId(client.memberId),
+          avatar: cleanAvatar || undefined,
           roomCode: client.roomCode || undefined,
           connectedAtMs: client.connectedAtMs,
         });
       } else {
         existing.name = cleanName;
+        if (client.avatar !== undefined) {
+          existing.avatar = cleanAvatar || undefined;
+        }
         if (client.roomCode) existing.roomCode = client.roomCode;
         existing.connectedAtMs = Math.min(existing.connectedAtMs, client.connectedAtMs);
       }
@@ -606,6 +623,7 @@ export class WorldChatManager {
       if (existing) {
         existing.name = member.name;
         existing.color = member.color;
+        if (member.avatar !== undefined) existing.avatar = member.avatar;
         existing.roomCode = roomCode;
         existing.isHost = member.isHost;
         existing.watchingTitle = mediaTitle;
@@ -614,6 +632,7 @@ export class WorldChatManager {
           memberId: member.id,
           name: member.name,
           color: member.color,
+          avatar: member.avatar,
           roomCode,
           isHost: member.isHost,
           watchingTitle: mediaTitle,

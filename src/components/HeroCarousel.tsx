@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link2, Menu, Play, Search, User, Users } from 'lucide-react';
 import type { MediaItem } from '../shared/types';
 import { ChannelArt } from './ChannelArt';
+import { UserAvatar } from './UserAvatar';
 
 export type HeroNavId = 'trending' | 'livetv' | 'movie' | 'tv' | 'anime' | 'kdrama' | 'aireels';
 
@@ -9,12 +10,15 @@ interface HeroCarouselProps {
   items: MediaItem[];
   activeCategory: HeroNavId;
   roomCode: string | null;
+  memberName?: string;
+  memberAvatar?: string;
   onSelectCategory: (id: HeroNavId) => void;
   onSelectMovie: (item: MediaItem) => void;
   onOpenSearch: (prefill?: string) => void;
   onOpenRoomDialog: () => void;
   onOpenLinkDialog: () => void;
   onOpenActiveRoom: () => void;
+  onOpenProfile?: () => void;
 }
 
 const HERO_TABS: Array<{ id: HeroNavId; label: string }> = [
@@ -31,12 +35,15 @@ export function HeroCarousel({
   items,
   activeCategory,
   roomCode,
+  memberName = 'Guest',
+  memberAvatar = '',
   onSelectCategory,
   onSelectMovie,
   onOpenSearch,
   onOpenRoomDialog,
   onOpenLinkDialog,
   onOpenActiveRoom,
+  onOpenProfile,
 }: HeroCarouselProps) {
   const slides = items.slice(0, 5);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -58,7 +65,11 @@ export function HeroCarousel({
     return () => window.clearInterval(timer);
   }, [slides.length, paused]);
 
-  const activePoster = active && !isLive && !failedIds.has(active.id) ? (active.banner || active.poster) : '';
+  const rawActivePoster = active && !isLive && !failedIds.has(active.id) ? (active.banner || active.poster) : '';
+  const activePoster =
+    rawActivePoster.startsWith('/api/poster-proxy?') && !rawActivePoster.includes('&w=')
+      ? `${rawActivePoster}&w=720`
+      : rawActivePoster;
   const metaParts: string[] = [];
   if (active?.year) metaParts.push(active.year);
   if (active) {
@@ -110,7 +121,7 @@ export function HeroCarousel({
                 return next;
               });
             }}
-            className="h-full w-full object-cover object-center transition-opacity duration-500 transform-gpu lg:scale-110 lg:opacity-55 lg:blur-2xl"
+            className="h-full w-full object-cover object-center transition-opacity duration-500 lg:scale-105 lg:opacity-35"
           />
           <div className="pointer-events-none hidden lg:flex lg:items-center lg:justify-end absolute inset-y-0 right-10 z-10 py-7">
             <img
@@ -163,14 +174,27 @@ export function HeroCarousel({
             })}
           </nav>
 
-          <button
-            type="button"
-            onClick={roomCode ? onOpenActiveRoom : onOpenRoomDialog}
-            aria-label={roomCode ? `Open room ${roomCode}` : 'Open room menu'}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-black/55 text-white hover:bg-black/75"
-          >
-            {roomCode ? <Users className="h-4.5 w-4.5 text-[#C4B5FD]" /> : <Menu className="h-5 w-5" />}
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onOpenProfile && (
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                aria-label="Edit nickname and avatar"
+                data-testid="mobile-profile-btn"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/55 p-0.5 transition-transform hover:border-[#22D3EE]/70 active:scale-95"
+              >
+                <UserAvatar name={memberName} avatar={memberAvatar} size="sm" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={roomCode ? onOpenActiveRoom : onOpenRoomDialog}
+              aria-label={roomCode ? `Open room ${roomCode}` : 'Open room menu'}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-black/55 text-white hover:bg-black/75"
+            >
+              {roomCode ? <Users className="h-4.5 w-4.5 text-[#C4B5FD]" /> : <Menu className="h-5 w-5" />}
+            </button>
+          </div>
         </div>
 
         {/* Frosted Translucent Search Pill + Compact Quick Actions */}
@@ -179,7 +203,7 @@ export function HeroCarousel({
             type="button"
             onClick={() => onOpenSearch()}
             aria-label="Search movies and series"
-            className="flex h-[42px] min-w-0 flex-1 items-center justify-between gap-2 rounded-full border border-white/15 bg-black/60 px-4 text-left text-[13px] font-medium text-white/90 backdrop-blur-md transition-colors hover:bg-black/75"
+            className="flex h-[42px] min-w-0 flex-1 items-center justify-between gap-2 rounded-full border border-white/15 bg-black/75 px-4 text-left text-[13px] font-medium text-white/90 transition-colors hover:bg-black/85"
           >
             <span className="truncate">
               {active ? active.title : 'Search movies, Live TV, anime…'}
@@ -191,7 +215,7 @@ export function HeroCarousel({
             type="button"
             onClick={onOpenLinkDialog}
             aria-label="Paste stream link"
-            className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white/90 backdrop-blur-md hover:bg-black/75 lg:hidden"
+            className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/75 text-white/90 hover:bg-black/85 lg:hidden"
           >
             <Link2 className="h-4 w-4" />
           </button>

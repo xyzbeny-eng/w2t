@@ -3208,6 +3208,43 @@ function computeExpectedTime(playback, serverNowMs, durationSec) {
   return projected;
 }
 
+// src/shared/avatars.ts
+var AVATAR_PRESET_IDS = [
+  "cyber-cat",
+  "astro-panda",
+  "neon-fox",
+  "retro-robot",
+  "shiba-director",
+  "ghost-gamer"
+];
+var MAX_AVATAR_URL_LENGTH = 512;
+var MAX_AVATAR_DATA_URL_LENGTH = 64e3;
+var PRESET_ID_SET = new Set(AVATAR_PRESET_IDS);
+var SAFE_DATA_IMAGE_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+function sanitizeAvatar(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("preset:")) {
+    const id = trimmed.slice("preset:".length);
+    return PRESET_ID_SET.has(id) ? `preset:${id}` : "";
+  }
+  if (trimmed.startsWith("data:image/")) {
+    if (trimmed.length > MAX_AVATAR_DATA_URL_LENGTH) return "";
+    return SAFE_DATA_IMAGE_RE.test(trimmed) ? trimmed : "";
+  }
+  if (trimmed.length > MAX_AVATAR_URL_LENGTH) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
 // server/rooms.ts
 var MEMBER_COLORS = [
   "#E5484D",
@@ -3265,13 +3302,19 @@ var RoomManager = class {
     room.lastActivityMs = nowMs;
     return room;
   }
-  joinMember(rawCode, memberId, rawName, nowMs = Date.now()) {
+  joinMember(rawCode, memberId, rawName, nowMs = Date.now(), rawAvatar) {
     const room = this.getOrCreateRoom(rawCode, nowMs);
     const cleanName = rawName.trim().slice(0, 28) || "Guest";
+    const cleanAvatar = sanitizeAvatar(rawAvatar);
     const existing = room.members.get(memberId);
     if (existing) {
       const previousName = existing.name;
+      const previousAvatar = existing.avatar || "";
       existing.name = cleanName;
+      if (rawAvatar !== void 0) {
+        existing.avatar = cleanAvatar || void 0;
+      }
+      const avatarChanged = (existing.avatar || "") !== previousAvatar;
       if (!room.hostId) {
         room.hostId = existing.id;
         existing.isHost = true;
@@ -3285,7 +3328,7 @@ var RoomManager = class {
         timestamp: nowMs,
         kind: "system"
       }) : null;
-      return { room, member: existing, joinedSystemMsg: null, renamedSystemMsg };
+      return { room, member: existing, joinedSystemMsg: null, renamedSystemMsg, avatarChanged };
     }
     if (room.maxMembers > 0 && room.members.size >= room.maxMembers) {
       return {
@@ -3294,6 +3337,7 @@ var RoomManager = class {
           id: memberId,
           name: cleanName,
           color: MEMBER_COLORS[0],
+          avatar: cleanAvatar || void 0,
           isHost: false,
           joinedAt: nowMs,
           ready: false
@@ -3309,6 +3353,7 @@ var RoomManager = class {
       id: memberId,
       name: cleanName,
       color,
+      avatar: cleanAvatar || void 0,
       isHost,
       joinedAt: nowMs,
       ready: true
@@ -3629,16 +3674,21 @@ var WorldChatManager = class {
       if (!client.memberId) continue;
       const existing = byId.get(client.memberId);
       const cleanName = client.name.trim().slice(0, 28) || "Guest";
+      const cleanAvatar = sanitizeAvatar(client.avatar);
       if (!existing) {
         byId.set(client.memberId, {
           memberId: client.memberId,
           name: cleanName,
           color: roomManager2.getColorForMemberId(client.memberId),
+          avatar: cleanAvatar || void 0,
           roomCode: client.roomCode || void 0,
           connectedAtMs: client.connectedAtMs
         });
       } else {
         existing.name = cleanName;
+        if (client.avatar !== void 0) {
+          existing.avatar = cleanAvatar || void 0;
+        }
         if (client.roomCode) existing.roomCode = client.roomCode;
         existing.connectedAtMs = Math.min(existing.connectedAtMs, client.connectedAtMs);
       }
@@ -3648,6 +3698,7 @@ var WorldChatManager = class {
       if (existing) {
         existing.name = member.name;
         existing.color = member.color;
+        if (member.avatar !== void 0) existing.avatar = member.avatar;
         existing.roomCode = roomCode;
         existing.isHost = member.isHost;
         existing.watchingTitle = mediaTitle;
@@ -3656,6 +3707,7 @@ var WorldChatManager = class {
           memberId: member.id,
           name: member.name,
           color: member.color,
+          avatar: member.avatar,
           roomCode,
           isHost: member.isHost,
           watchingTitle: mediaTitle,
@@ -6390,30 +6442,47 @@ app.post("/api/rewards/admin/force-refresh", (req, res) => {
   const notifiedClients = broadcastAppReload(reload);
   res.json({ ok: true, reload, notifiedClients });
 });
-var POSTER_CACHE_MAX = 250;
-var POSTER_CACHE_TTL_MS = 15 * 6e4;
+var POSTER_CACHE_MAX = 400;
+var POSTER_CACHE_TTL_MS = 30 * 6e4;
 var posterCache = /* @__PURE__ */ new Map();
+function buildOptimizedPosterUrl(rawUrl, width) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname.toLowerCase() === "pbcdn.aoneroom.com" && !parsed.searchParams.has("x-oss-process") && /\.(jpe?g|png|webp)$/i.test(parsed.pathname)) {
+      parsed.searchParams.set("x-oss-process", `image/resize,w_${width}/format,webp`);
+      return parsed.toString();
+    }
+  } catch {
+  }
+  return rawUrl;
+}
 app.get("/api/poster-proxy", async (req, res) => {
   const rawUrl = String(req.query.u || "");
+  const reqW = Number(req.query.w);
+  const targetWidth = Number.isFinite(reqW) && reqW >= 500 ? 720 : 360;
+  const cacheKey = `${rawUrl}::w${targetWidth}`;
   const now = Date.now();
-  const cached = posterCache.get(rawUrl);
+  const cached = posterCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
-    posterCache.delete(rawUrl);
-    posterCache.set(rawUrl, cached);
+    posterCache.delete(cacheKey);
+    posterCache.set(cacheKey, cached);
     res.setHeader("Content-Type", cached.contentType);
     res.setHeader("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
     res.send(cached.buf);
     return;
   }
   try {
-    const { response, finalUrl } = await fetchWithSafeRedirects(
-      rawUrl,
-      {
-        "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36",
-        Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
-      },
-      8e3
-    );
+    const optimizedUrl = buildOptimizedPosterUrl(rawUrl, targetWidth);
+    const reqHeaders = {
+      "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36",
+      Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+    };
+    let { response, finalUrl } = await fetchWithSafeRedirects(optimizedUrl, reqHeaders, 8e3);
+    if (!response.ok && optimizedUrl !== rawUrl) {
+      await response.body?.cancel().catch(() => {
+      });
+      ({ response, finalUrl } = await fetchWithSafeRedirects(rawUrl, reqHeaders, 8e3));
+    }
     if (!response.ok || /imgur\.com\/removed\b/i.test(finalUrl)) {
       await response.body?.cancel().catch(() => {
       });
@@ -6443,7 +6512,7 @@ app.get("/api/poster-proxy", async (req, res) => {
         const oldestKey = posterCache.keys().next().value;
         if (oldestKey) posterCache.delete(oldestKey);
       }
-      posterCache.set(rawUrl, { buf, contentType, expiresAt: now + POSTER_CACHE_TTL_MS });
+      posterCache.set(cacheKey, { buf, contentType, expiresAt: now + POSTER_CACHE_TTL_MS });
     }
     res.setHeader("Content-Type", contentType);
     res.setHeader("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
@@ -7073,7 +7142,7 @@ Origin: ${validReferer.origin}\r
   }
 });
 var server = http.createServer(app);
-var wss = new WebSocketServer({ server, path: "/ws" });
+var wss = new WebSocketServer({ server, path: "/ws", maxPayload: 256 * 1024 });
 var DISCONNECT_GRACE_MS = 25e3;
 var roomSockets = /* @__PURE__ */ new Map();
 var worldSockets = /* @__PURE__ */ new Set();
@@ -7082,6 +7151,7 @@ function getWorldPresence(_nowMs = Date.now()) {
   const activeWorld = Array.from(worldSockets).filter((client) => client.ws.readyState === WebSocket.OPEN && Boolean(client.memberId)).map((client) => ({
     memberId: client.memberId,
     name: client.name,
+    avatar: client.avatar,
     roomCode: client.worldRoomCode,
     connectedAtMs: client.connectedAtMs
   }));
@@ -7201,6 +7271,7 @@ wss.on("connection", (ws) => {
     roomCode: "",
     memberId: "",
     name: "Guest",
+    avatar: "",
     isWorldClient: false,
     connectedAtMs: Date.now(),
     isAlive: true,
@@ -7224,6 +7295,7 @@ wss.on("connection", (ws) => {
     if (event.type === "world:hello") {
       const memberId = String(event.memberId || "").slice(0, 64);
       const name = String(event.name || "Guest").trim().slice(0, 28) || "Guest";
+      const avatar = sanitizeAvatar(event.avatar);
       const worldRoomCode = event.roomCode ? normalizeRoomCode(event.roomCode) : void 0;
       if (!memberId) {
         sendJson(ws, { type: "error", message: "Missing member ID." });
@@ -7231,6 +7303,7 @@ wss.on("connection", (ws) => {
       }
       meta.memberId = memberId;
       meta.name = name;
+      meta.avatar = avatar;
       meta.isWorldClient = true;
       meta.worldRoomCode = worldRoomCode || void 0;
       worldSockets.add(meta);
@@ -7256,6 +7329,7 @@ wss.on("connection", (ws) => {
         senderId: meta.memberId,
         senderName: activeMember?.name || meta.name || "Guest",
         senderColor: activeMember?.color || roomManager.getColorForMemberId(meta.memberId),
+        senderAvatar: activeMember?.avatar || meta.avatar || void 0,
         text,
         timestamp: nowMs,
         kind: "chat"
@@ -7269,6 +7343,7 @@ wss.on("connection", (ws) => {
       const code = normalizeRoomCode(event.roomCode || "");
       const memberId = String(event.memberId || "").slice(0, 64);
       const name = String(event.name || "Guest").trim().slice(0, 28) || "Guest";
+      const avatar = sanitizeAvatar(event.avatar);
       if (!code || !memberId) {
         sendJson(ws, { type: "error", message: "Missing room code or member ID." });
         return;
@@ -7286,7 +7361,8 @@ wss.on("connection", (ws) => {
         code,
         memberId,
         name,
-        nowMs
+        nowMs,
+        event.avatar !== void 0 ? avatar : void 0
       );
       if (joinResult.rejected === "full") {
         sendJson(ws, {
@@ -7304,6 +7380,7 @@ wss.on("connection", (ws) => {
       meta.roomCode = code;
       meta.memberId = memberId;
       meta.name = name;
+      meta.avatar = member.avatar || avatar;
       let peers = roomSockets.get(code);
       if (!peers) {
         peers = /* @__PURE__ */ new Set();
@@ -7526,6 +7603,7 @@ wss.on("connection", (ws) => {
           senderId: meta.memberId,
           senderName: member?.name || meta.name,
           senderColor: member?.color || "#E5484D",
+          senderAvatar: member?.avatar || meta.avatar || void 0,
           text,
           timestamp: nowMs,
           kind: "chat"

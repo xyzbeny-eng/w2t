@@ -25,6 +25,7 @@ import { computeDriftCorrection, computeExpectedTime, formatTime } from '../shar
 import { findActiveCueText, type SubtitleCue } from '../shared/subtitles';
 import type { ReactionBurst } from '../hooks/useWatchRoom';
 import type { SubtitleSize } from '../lib/storage';
+import { UserAvatar } from './UserAvatar';
 
 interface SyncedPlayerProps {
   title: string;
@@ -1976,13 +1977,24 @@ export function SyncedPlayer({
           }}
           className="absolute bottom-[92px] right-3 z-30 max-w-[260px] rounded-xl border border-white/15 bg-black/75 px-3 py-2 text-left shadow-lg backdrop-blur-md sm:right-4"
         >
-          <span
-            className="block truncate text-[11px] font-semibold"
-            style={{ color: miniPeek.senderColor || '#A78BFA' }}
-          >
-            {miniPeek.senderName}
-          </span>
-          <span className="line-clamp-2 text-xs text-white/95">{miniPeek.text}</span>
+          <div className="flex items-start gap-2">
+            <UserAvatar
+              name={miniPeek.senderName}
+              avatar={miniPeek.senderAvatar}
+              color={miniPeek.senderColor || '#A78BFA'}
+              size="xs"
+              className="mt-0.5"
+            />
+            <div className="min-w-0 flex-1">
+              <span
+                className="block truncate text-[11px] font-semibold"
+                style={{ color: miniPeek.senderColor || '#A78BFA' }}
+              >
+                {miniPeek.senderName}
+              </span>
+              <span className="line-clamp-2 text-xs text-white/95">{miniPeek.text}</span>
+            </div>
+          </div>
         </button>
       )}
 
@@ -2030,14 +2042,23 @@ export function SyncedPlayer({
                 );
               }
               return (
-                <div key={msg.id} className="leading-snug">
-                  <span
-                    className="mr-1.5 text-[11px] font-semibold"
-                    style={{ color: msg.senderColor }}
-                  >
-                    {msg.senderName}
-                  </span>
-                  <span className="break-words text-xs text-white/95">{msg.text}</span>
+                <div key={msg.id} className="flex items-start gap-1.5 leading-snug">
+                  <UserAvatar
+                    name={msg.senderName}
+                    avatar={msg.senderAvatar}
+                    color={msg.senderColor}
+                    size="xs"
+                    className="mt-0.5"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <span
+                      className="mr-1.5 text-[11px] font-semibold"
+                      style={{ color: msg.senderColor }}
+                    >
+                      {msg.senderName}
+                    </span>
+                    <span className="break-words text-xs text-white/95">{msg.text}</span>
+                  </div>
                 </div>
               );
             })}

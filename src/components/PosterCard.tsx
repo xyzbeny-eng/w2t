@@ -62,7 +62,7 @@ export const PosterCard = memo(function PosterCard({
       }`}
       aria-label={`Watch ${item.title}`}
     >
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-[#8B5CF6]/20 bg-[#12121D] shadow-sm transition-colors duration-200 group-hover:border-[#22D3EE]/55 sm:shadow-[0_6px_16px_rgba(0,0,0,0.4)]">
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-[#8B5CF6]/20 bg-[#12121D] transition-colors duration-200 group-hover:border-[#22D3EE]/55">
         {isLive ? (
           <ChannelArt item={item} variant="card" />
         ) : cardImage && !imgFailed ? (
@@ -73,7 +73,7 @@ export const PosterCard = memo(function PosterCard({
             decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
-            className="h-full w-full object-cover transition-transform duration-200 ease-out group-hover:scale-[1.03]"
+            className="h-full w-full object-cover [@media(hover:hover)]:transition-transform [@media(hover:hover)]:duration-200 [@media(hover:hover)]:ease-out [@media(hover:hover)]:group-hover:scale-[1.03]"
           />
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#27203A] via-[#191822] to-[#111115] p-3 text-center">

@@ -92,6 +92,7 @@ export interface RoomMember {
   id: string;
   name: string;
   color: string;
+  avatar?: string;
   isHost: boolean;
   joinedAt: number;
   ready: boolean;
@@ -103,6 +104,7 @@ export interface ChatMessage {
   senderId: string;
   senderName: string;
   senderColor: string;
+  senderAvatar?: string;
   text: string;
   timestamp: number;
   kind: 'chat' | 'system';
@@ -151,6 +153,7 @@ export interface OnlineUser {
   memberId: string;
   name: string;
   color: string;
+  avatar?: string;
   roomCode?: string;
   isHost?: boolean;
   watchingTitle?: string;
@@ -174,7 +177,7 @@ export interface LiveRoomSummary {
 }
 
 export type ClientWsEvent =
-  | { type: 'join'; roomCode: string; memberId: string; name: string }
+  | { type: 'join'; roomCode: string; memberId: string; name: string; avatar?: string }
   | { type: 'leave' }
   | { type: 'playback:update'; isPlaying: boolean; positionSec: number; playbackRate?: number }
   | { type: 'playback:heartbeat'; isPlaying: boolean; positionSec: number; playbackRate?: number }
@@ -189,7 +192,7 @@ export type ClientWsEvent =
   | { type: 'sync:request' }
   | { type: 'host:transfer'; targetMemberId: string }
   | { type: 'room:settings'; isPublic?: boolean; maxMembers?: number }
-  | { type: 'world:hello'; memberId: string; name: string; roomCode?: string | null }
+  | { type: 'world:hello'; memberId: string; name: string; avatar?: string; roomCode?: string | null }
   | { type: 'world:chat:send'; id: string; text: string };
 
 export interface MemberChangeEvent {

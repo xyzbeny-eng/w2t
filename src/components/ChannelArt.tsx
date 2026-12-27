@@ -558,8 +558,10 @@ export function ChannelArt({ item, variant = 'card' }: ChannelArtProps) {
       <div className={`relative h-full w-full overflow-hidden bg-gradient-to-br ${theme.bg}`}>
         <div
           aria-hidden="true"
-          className="absolute -right-12 -top-12 h-64 w-64 rounded-full opacity-25 blur-3xl"
-          style={{ backgroundColor: theme.accent }}
+          className="absolute -right-12 -top-12 h-64 w-64 rounded-full opacity-30"
+          style={{
+            background: `radial-gradient(circle, ${theme.accent} 0%, transparent 70%)`,
+          }}
         />
         <div
           aria-hidden="true"
@@ -573,7 +575,7 @@ export function ChannelArt({ item, variant = 'card' }: ChannelArtProps) {
         {/* Mobile/Tablet centered channel crest in hero */}
         <div className="flex h-full w-full items-center justify-center pb-14 lg:hidden">
           {showExternalLogo ? (
-            <div className="flex h-24 w-44 items-center justify-center rounded-2xl border border-white/15 bg-black/45 p-3 backdrop-blur-md">
+            <div className="flex h-24 w-44 items-center justify-center rounded-2xl border border-white/15 bg-black/65 p-3">
               <img
                 src={item.poster}
                 alt={item.title}
@@ -624,8 +626,10 @@ export function ChannelArt({ item, variant = 'card' }: ChannelArtProps) {
     >
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-6 right-0 h-20 w-20 rounded-full opacity-20 blur-2xl"
-        style={{ backgroundColor: theme.accent }}
+        className="pointer-events-none absolute -top-6 right-0 h-24 w-24 rounded-full opacity-25"
+        style={{
+          background: `radial-gradient(circle, ${theme.accent} 0%, transparent 70%)`,
+        }}
       />
       {/* Top-right compact LIVE tag (leaves top-left completely clear for rank badge) */}
       <div className="flex w-full items-center justify-end">
